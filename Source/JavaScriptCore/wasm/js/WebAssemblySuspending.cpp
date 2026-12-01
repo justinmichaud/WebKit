@@ -133,6 +133,8 @@ void* runWebAssemblySuspendingFunction(JSGlobalObject* globalObject, CallFrame* 
         return { };
     }
 
+    __builtin_prefetch(callFrame, 0, 2);
+
     JSValue result = call(globalObject, wrappedFunction, callData, jsUndefined(), args);
     RETURN_IF_EXCEPTION(scope, { });
 
