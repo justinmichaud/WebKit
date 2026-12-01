@@ -30,19 +30,24 @@ const suspend = new WebAssembly.Suspending(x => x);
 const instance = new WebAssembly.Instance(new WebAssembly.Module(wasm_code), { env: { suspend } });
 const run = WebAssembly.promising(instance.exports.run);
 
-const n = TOTAL_SUSPENDS / STACKS;
-const results = [];
-let error = null;
-for (let i = 0; i < STACKS; ++i)
+function test(n) {
+  const results = [];
+  let error = null;
+  for (let i = 0; i < STACKS; ++i)
     run(n).then(result => results.push(result), e => error = e);
-drainMicrotasks();
+  drainMicrotasks();
 
-if (error)
+  if (error)
     throw error;
-if (results.length !== STACKS)
+  if (results.length !== STACKS)
     throw new Error("expected " + STACKS + " results, got " + results.length);
-const expected = (n * (n - 1) / 2) | 0;
-for (const result of results) {
+  const expected = (n * (n - 1) / 2) | 0;
+  for (const result of results) {
     if (result !== expected)
-        throw new Error("bad result: " + result + ", expected " + expected);
-}
+      throw new Error("bad result: " + result + ", expected " + expected);
+  }
+}  
+
+const n = TOTAL_SUSPENDS / STACKS;
+test(testLoopCount)
+test(n)
