@@ -32,6 +32,9 @@
 #include "JSCConfig.h"
 #include "JSPIContext.h"
 #include "NativeCallee.h"
+#include "RegisterAtOffsetList.h"
+#include "RegisterSet.h"
+#include "VM.h"
 #include "WasmCallee.h"
 
 #include <wtf/StringPrintStream.h>
@@ -74,9 +77,80 @@ EvacuatedStackSlice::EvacuatedStackSlice(std::span<Register> stackSpan, Vector<u
     m_entryPC = relocateReturnPC(const_cast<void*>(m_entryPC), entryOriginalDiscriminator, saltedDiscriminator(this));
 }
 
+std::unique_ptr<EvacuatedStackSlice> EvacuatedStackSlice::createVerbatim(std::span<Register> stackSpan, unsigned firstFrameOffset, const CallFrame* frameToReturnFromForEntry)
+{
+    ASSERT(stackSpan.size());
+    ASSERT(isMultipleOf(stackAlignmentRegisters(), stackSpan.size()));
+    auto slice = std::unique_ptr<EvacuatedStackSlice> {
+        new (NotNull, fastMalloc(Base::allocationSize(stackSpan.size()))) EvacuatedStackSlice(stackSpan, firstFrameOffset, frameToReturnFromForEntry)
+    };
+    return slice;
+}
+
+EvacuatedStackSlice::EvacuatedStackSlice(std::span<Register> stackSpan, unsigned firstFrameOffset, const CallFrame* frameToReturnFromForEntry)
+    : Base(stackSpan.size())
+    , m_entryPC(frameToReturnFromForEntry->rawReturnPC())
+    , m_originalBase(stackSpan.data())
+    , m_firstFrameOffset(firstFrameOffset)
+    , m_isVerbatim(true)
+{
+    memcpySpan(slots(), stackSpan);
+
+    // Return PCs inside the slice keep their original signatures; they are re-signed when the
+    // slice is implanted and the frames are rethreaded. Only the entry PC is re-signed now.
+    SUPPRESS_MEMORY_UNSAFE_CAST
+    auto* entryOriginalDiscriminator = reinterpret_cast<const void*>(reinterpret_cast<const CallerFrameAndPC*>(frameToReturnFromForEntry) + 1);
+    m_entryPC = relocateReturnPC(const_cast<void*>(m_entryPC), entryOriginalDiscriminator, saltedDiscriminator(this));
+}
+
+CallFrame* EvacuatedStackSlice::implantVerbatim(Register* base, CallFrame* sentinelFrame)
+{
+    ASSERT(isStackAligned(sentinelFrame));
+
+    // Copy the captured stack data onto the new stack verbatim.
+    memcpySpan(std::span<Register>(base, size()), slots());
+
+    // Rethread: follow the frame-pointer chain from the bottommost frame, translating each caller
+    // link from the original stack to the new location and re-signing return PCs. The chain ends
+    // at the first link that points outside the copied region; that frame returns to the sentinel.
+    const Register* originalBase = m_originalBase;
+    const Register* originalEnd = originalBase + size();
+    Register* frameRegisters = base + m_firstFrameOffset;
+    while (true) {
+        SUPPRESS_MEMORY_UNSAFE_CAST // cast validity is guaranteed by stack construction
+        auto* frameRecord = reinterpret_cast<CallerFrameAndPC*>(frameRegisters);
+        SUPPRESS_MEMORY_UNSAFE_CAST
+        const Register* originalFrame = originalBase + (frameRegisters - base);
+        SUPPRESS_MEMORY_UNSAFE_CAST
+        const Register* originalCaller = reinterpret_cast<const Register*>(frameRecord->callerFrame);
+
+        if (originalCaller <= originalFrame || originalCaller >= originalEnd) {
+            frameRecord->callerFrame = sentinelFrame;
+            frameRecord->returnPC = getSentinelFrameReturnPC(frameRecord + 1);
+            break;
+        }
+
+        Register* newCaller = base + (originalCaller - originalBase);
+        SUPPRESS_MEMORY_UNSAFE_CAST
+        frameRecord->callerFrame = reinterpret_cast<CallFrame*>(newCaller);
+        SUPPRESS_MEMORY_UNSAFE_CAST
+        auto* originalDiscriminator = reinterpret_cast<const void*>(reinterpret_cast<const CallerFrameAndPC*>(originalFrame) + 1);
+        frameRecord->returnPC = relocateReturnPC(frameRecord->returnPC, originalDiscriminator, reinterpret_cast<const void*>(frameRecord + 1));
+        frameRegisters = newCaller;
+    }
+
+    SUPPRESS_MEMORY_UNSAFE_CAST
+    auto* bottommostFrame = reinterpret_cast<CallFrame*>(base + m_firstFrameOffset);
+    ASSERT(isStackAligned(bottommostFrame));
+    return bottommostFrame;
+}
+
 CallFrame* EvacuatedStackSlice::implant(Register* base, CallFrame* lastFrame)
 {
     ASSERT(isStackAligned(lastFrame));
+
+    if (m_isVerbatim)
+        return implantVerbatim(base, lastFrame);
 
     // Copy the captured stack data onto the new stack.
     memcpySpan(std::span<Register>(base, size()), slots());
@@ -111,6 +185,8 @@ CallFrame* EvacuatedStackSlice::implant(Register* base, CallFrame* lastFrame)
 void EvacuatedStackSlice::dump(PrintStream& out) const
 {
     out.print("EvacuatedStackSlice{ size: ", size());
+    if (m_isVerbatim)
+        out.print(" verbatim, original base: ", RawPointer(m_originalBase), ", first frame offset: ", m_firstFrameOffset);
     out.print(" frame offsets: [");
     CommaPrinter comma;
     for (auto offset : m_frameOffsets)
@@ -529,6 +605,68 @@ IterationStatus FragSlicer::step(VM& vm, StackVisitor& visitor)
         return IterationStatus::Done;
     return IterationStatus::Continue;
 }
+
+WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
+
+VerbatimSlicer::VerbatimSlicer(VM& vm, CallFrame* suspendingFrame)
+{
+    void* entryFrame = vm.topEntryFrame;
+    VMEntryRecord* entryRecord = vmEntryRecord(vm.topEntryFrame);
+    auto bufferSlotsByRegIndex = RegisterSet::vmCalleeSaveBufferSlotsByRegIndex();
+    auto dontCopyRegisters = RegisterSet::stackRegisters();
+
+    CallFrame* frame = suspendingFrame->callerFrame();
+    if (!frame || compilationModeOfCallee(frame->callee()) != Wasm::CompilationMode::WasmToJSMode) {
+        m_errorMessage = "expected a WasmToJS frame above the suspending frame"_s;
+        return;
+    }
+    const Register* bottom = bottomOfCallerFrame(suspendingFrame);
+    unsigned firstFrameOffset = frame->registers() - bottom;
+
+    // Follow the frame-pointer chain up to the VM entry frame. Along the way, unwind the callee-save
+    // registers each frame saved into the entry frame's buffer, so that the teleport out of the
+    // topmost frame restores the register state its caller expects.
+    CallFrame* top = nullptr;
+    while (true) {
+        CalleeBits calleeBits = frame->callee();
+        if (!calleeBits.isNativeCallee() || calleeBits.asNativeCallee()->category() != NativeCallee::Category::Wasm) {
+            m_errorMessage = "encountered an unexpected non-Wasm frame"_s;
+            m_state = State::Overrun;
+            return;
+        }
+        auto* wasmCallee = uncheckedDowncast<Wasm::Callee>(calleeBits.asNativeCallee());
+        if (const RegisterAtOffsetList* calleeSaves = wasmCallee->calleeSaveRegisters()) {
+            SUPPRESS_MEMORY_UNSAFE_CAST
+            auto* frameBase = reinterpret_cast<CPURegister*>(frame->registers());
+            for (const RegisterAtOffset& entry : *calleeSaves) {
+                if (dontCopyRegisters.contains(entry.reg(), IgnoreVectors))
+                    continue;
+                int8_t bufferSlot = bufferSlotsByRegIndex[entry.reg().index()];
+                RELEASE_ASSERT(bufferSlot >= 0);
+                entryRecord->calleeSaveRegistersBuffer[bufferSlot] = frameBase[entry.offsetAsIndex()];
+            }
+        }
+
+        void* caller = frame->callerFrameOrEntryFrame();
+        if (caller == entryFrame) {
+            top = frame;
+            break;
+        }
+        if (caller <= static_cast<void*>(frame)) {
+            m_errorMessage = "frame chain did not reach the VM entry frame"_s;
+            return;
+        }
+        frame = static_cast<CallFrame*>(caller);
+    }
+
+    const Register* topPointer = topOfFrame(top);
+    std::span<Register> span(const_cast<Register*>(bottom), topPointer - bottom + standardHeadroom);
+    m_slices.append(EvacuatedStackSlice::createVerbatim(span, firstFrameOffset, suspendingFrame));
+    m_teleportFrame = top;
+    m_state = State::Success;
+}
+
+WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 } // namespace JSC
 

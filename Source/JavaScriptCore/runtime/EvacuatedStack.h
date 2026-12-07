@@ -56,6 +56,11 @@ public:
 
     static std::unique_ptr<EvacuatedStackSlice> create(std::span<Register> stackSpan, Vector<unsigned>&& frameOffsets, const CallFrame* frametoReturnFromForEntry);
 
+    // Create a slice that is a verbatim copy of 'stackSpan' with no per-frame metadata. The frames are
+    // found at implant time by following the frame-pointer chain from the frame record at
+    // 'firstFrameOffset' (the WasmToJS frame) and are rethreaded in place.
+    static std::unique_ptr<EvacuatedStackSlice> createVerbatim(std::span<Register> stackSpan, unsigned firstFrameOffset, const CallFrame* frameToReturnFromForEntry);
+
     std::span<Register> slots();
 
     // Offsets of frame records in the trailing array data, in units of Register size.
@@ -79,9 +84,16 @@ private:
     friend class StackSlicerBase;
 
     EvacuatedStackSlice(std::span<Register> stackSpan, Vector<unsigned>&& frameOffsets, const CallFrame* frameToReturnFromForEntry);
+    EvacuatedStackSlice(std::span<Register> stackSpan, unsigned firstFrameOffset, const CallFrame* frameToReturnFromForEntry);
+
+    CallFrame* implantVerbatim(Register* base, CallFrame* previousFrame);
 
     Vector<unsigned> m_frameOffsets;
     const void* m_entryPC;
+    // Verbatim slices only: where the copied region lived on the stack, and the offset of its bottommost frame record.
+    const Register* m_originalBase { nullptr };
+    unsigned m_firstFrameOffset { 0 };
+    bool m_isVerbatim { false };
 };
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -212,6 +224,36 @@ private:
     };
 
     State m_state { State::Initial };
+};
+
+// A stack slicer that does not use StackVisitor. It copies the whole region between the Suspending
+// frame and the VM entry frame verbatim, as a single slice, following only the frame-pointer chain to
+// find the top of the region and to reconstruct the callee-save registers needed for the teleport.
+// The frames are rethreaded when the slice is implanted.
+class VerbatimSlicer final {
+public:
+    VerbatimSlicer(VM&, CallFrame* suspendingFrame);
+
+    bool succeeded() const { return m_state == State::Success; }
+    bool didOverrun() const { return m_state == State::Overrun; }
+    const String& errorMessage() const LIFETIME_BOUND { return m_errorMessage; }
+    Vector<std::unique_ptr<EvacuatedStackSlice>> reverseAndTakeSlices()
+    {
+        return WTF::move(m_slices);
+    }
+    CallFrame* teleportFrame() const { return m_teleportFrame; }
+
+private:
+    enum class State {
+        Success,
+        Overrun,
+        Failure
+    };
+
+    State m_state { State::Failure };
+    String m_errorMessage;
+    Vector<std::unique_ptr<EvacuatedStackSlice>> m_slices;
+    CallFrame* m_teleportFrame { nullptr };
 };
 
 // A functor given to the standard StackVisitor to drive a concrete stack slicer.

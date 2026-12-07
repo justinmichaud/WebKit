@@ -61,11 +61,21 @@ enum class SlicingStrategy {
     Slab,
     // One Wasm frame per slice, with entry/exit frames merged.
     Frag,
-    // Slab initially, Frag on resuspension.
-    Mixed
+    // The entire Wasm stack is copied verbatim, without a StackVisitor walk, and rethreaded on implant.
+    Verbatim
 };
 
-constexpr SlicingStrategy slicingStrategy = SlicingStrategy::Slab; // currently only Slab is fully supported
+static SlicingStrategy slicingStrategy()
+{
+    switch (Options::wasmJSPISlicingStrategy()) {
+    case 1:
+        return SlicingStrategy::Frag;
+    case 2:
+        return SlicingStrategy::Verbatim;
+    default:
+        return SlicingStrategy::Slab; // currently only Slab is fully supported
+    }
+}
 
 template<typename T>
 struct SlicerDriver {
@@ -154,19 +164,25 @@ void* runWebAssemblySuspendingFunction(JSGlobalObject* globalObject, CallFrame* 
     // with profile data associated with the promising wrapper. For now the default strategy is
     // 'slab', and it's the only one that does the right thing for exceptions. The strategy choice
     // option is for experimentation only.
-    switch (slicingStrategy) {
+    switch (slicingStrategy()) {
     case SlicingStrategy::Slab:
         outcome = SlicerDriver<SlabSlicer>::slice(vm, callFrame, errorMessage, slices, returnOutOfFrame);
         break;
     case SlicingStrategy::Frag:
         outcome = SlicerDriver<FragSlicer>::slice(vm, callFrame, errorMessage, slices, returnOutOfFrame);
         break;
-    case SlicingStrategy::Mixed:
-        if (vm.topJSPIContext->purpose == JSPIContext::Purpose::Promising)
-            outcome = SlicerDriver<SlabSlicer>::slice(vm, callFrame, errorMessage, slices, returnOutOfFrame);
-        else
-            outcome = SlicerDriver<FragSlicer>::slice(vm, callFrame, errorMessage, slices, returnOutOfFrame);
+    case SlicingStrategy::Verbatim: {
+        VerbatimSlicer slicer(vm, callFrame);
+        if (!slicer.succeeded()) {
+            errorMessage = slicer.errorMessage();
+            outcome = slicer.didOverrun() ? SlicingOutcome::Overrun : SlicingOutcome::Error;
+        } else {
+            slices = slicer.reverseAndTakeSlices();
+            returnOutOfFrame = slicer.teleportFrame();
+            outcome = SlicingOutcome::Success;
+        }
         break;
+    }
     }
 
     if (outcome == SlicingOutcome::Overrun) {
