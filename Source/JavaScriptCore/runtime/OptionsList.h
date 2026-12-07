@@ -682,6 +682,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, traceWasmIPIntExecution, false, Normal, nullptr) \
     v(Bool, forceAllFunctionsToUseSIMD, false, Normal, "Force all functions to act conservatively w.r.t fp/vector registers for testing."_s) \
     v(Bool, useOMGInlining, true, Normal, "Use OMG inlining"_s) \
+    v(Unsigned, wasmJSPISlicingStrategy, 0, Normal, "JSPI stack evacuation strategy: 0 = slab (stack walk, one slice), 1 = frag (one slice per Wasm frame), 2 = verbatim (copy the stack without walking it, rethread on implant)"_s) \
     v(Bool, freeRetiredWasmCode, true, Normal, "free BBQ/OMG-OSR wasm code once it's no longer reachable."_s) \
     v(Bool, useArrayAllocationSinking, true, Normal, nullptr) \
     v(Bool, dumpFTLCodeSize, false, Normal, nullptr) \
