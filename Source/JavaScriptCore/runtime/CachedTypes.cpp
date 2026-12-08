@@ -1751,6 +1751,9 @@ public:
         sourceCode.m_endOffset = m_endOffset;
     }
 
+    int startOffset() const { return m_startOffset; }
+    int endOffset() const { return m_endOffset; }
+
 private:
     CachedRefPtr<CachedSourceProvider> m_provider;
     int m_startOffset;
@@ -2480,7 +2483,13 @@ public:
 
     void decode(Decoder& decoder, SourceCodeKey& key) const
     {
-        m_sourceCode.decode(decoder, key.m_sourceCode);
+        // Prototype (diskCacheSkipSourceCheck): the key's source is the provider the bytecode is decoded for, so the
+        // copy of the source the entry holds is neither decoded nor compared with it, and the provider's source is
+        // not needed. The entry is then matched by its hash, length, flags, name and host alone.
+        if (RefPtr provider = decoder.provider(); provider && Options::diskCacheSkipSourceCheck())
+            key.m_sourceCode = UnlinkedSourceCode(WTF::move(provider), m_sourceCode.startOffset(), m_sourceCode.endOffset());
+        else
+            m_sourceCode.decode(decoder, key.m_sourceCode);
         m_name.decode(decoder, key.m_name);
         key.m_flags.m_flags = m_flags;
         key.m_hash = m_hash;

@@ -566,6 +566,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, verboseRegExpCompilation, false, Normal, nullptr) \
     \
     v(Bool, dumpModuleRecord, false, Normal, nullptr) \
+    v(Bool, useModuleRecordCache, true, Normal, "Create a module's record from the copy its SourceProvider cached, without parsing the module"_s) \
     v(Bool, dumpModuleLoadingState, false, Normal, nullptr) \
     v(Bool, exposeInternalModuleLoader, false, Normal, "expose the internal module loader object to the global space for debugging"_s) \
     \
@@ -628,6 +629,10 @@ bool hasCapacityToUseLargeGigacage();
     v(Unsigned, thresholdForGlobalLexicalBindingEpoch, UINT_MAX, Normal, "Threshold for global lexical binding epoch. If the epoch reaches to this value, CodeBlock metadata for scope operations will be revised globally. It needs to be greater than 1."_s) \
     v(OptionString, diskCachePath, nullptr, Restricted, nullptr) \
     v(Bool, forceDiskCache, false, Restricted, nullptr) \
+    v(Bool, diskCacheSkipSourceCheck, false, Restricted, "Match a cached code block to its source by hash and length, without decoding and comparing the copy of the source it holds"_s) \
+    v(OptionString, moduleFetchSchedule, nullptr, Restricted, "jsc shell: a file of lines '<module file name> <preload 0|1> <ms>': each module's fetch completes that long after it was issued, or after the first fetch for a preloaded module, as a page's network would"_s) \
+    v(Bool, diskCacheSkipModuleSource, false, Restricted, "jsc shell: do not read a module whose bytecode and record diskCachePath holds, until its source is needed"_s) \
+    v(Bool, diskCacheSkipModuleSourceVerbose, false, Restricted, "jsc shell: log what needed the source of a module diskCacheSkipModuleSource did not read"_s) \
     v(Bool, validateAbstractInterpreterState, false, Restricted, nullptr) \
     v(Double, validateAbstractInterpreterStateProbability, 0.5, Normal, nullptr) \
     v(OptionString, dumpJITMemoryPath, nullptr, Restricted, nullptr) \

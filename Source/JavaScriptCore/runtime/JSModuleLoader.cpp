@@ -1151,6 +1151,17 @@ JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identi
         break;
     }
 
+    // A record the embedder cached beside the bytecode makes the module without parsing it: with a bytecode cache hit
+    // too, loading the module graph parses nothing.
+    if (Options::useModuleRecordCache()) {
+        if (auto cachedRecord = sourceCode.provider()->cachedModuleRecord(); !cachedRecord.empty()) {
+            if (auto* moduleRecord = JSModuleRecord::tryCreateFromSerialized(globalObject, moduleKey, sourceCode, cachedRecord)) {
+                promise->fulfill(vm, moduleRecord);
+                RELEASE_AND_RETURN(scope, promise);
+            }
+        }
+    }
+
     ParserError error;
     std::unique_ptr<ModuleProgramNode> moduleProgramNode = parseRootNode<ModuleProgramNode>(
         vm, sourceCode, ImplementationVisibility::Public, JSParserBuiltinMode::NotBuiltin,
@@ -1173,6 +1184,11 @@ JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identi
         attachErrorInfo(globalObject, errorInstance, nullptr, moduleKey, ScriptFetchParameters::JavaScript, ModuleFailure::Kind::Evaluation);
         promise->reject(vm, errorInstance);
         RELEASE_AND_RETURN(scope, promise);
+    }
+
+    if (Options::useModuleRecordCache()) {
+        if (auto serialized = result.value()->serialize(); !serialized.isEmpty())
+            sourceCode.provider()->cacheModuleRecord(WTF::move(serialized));
     }
 
     promise->fulfill(vm, result.value());

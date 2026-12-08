@@ -119,6 +119,10 @@ public:
     virtual void cacheBytecode(const BytecodeCacheGenerator&) const { }
     virtual void updateCache(const UnlinkedFunctionExecutable*, const SourceCode&, CodeSpecializationKind, const UnlinkedFunctionCodeBlock*) const { }
     virtual void commitCachedBytecode() const { }
+    // A module's record (its requests, imports and exports), as JSModuleRecord::serialize() wrote it, cached by the
+    // embedder beside the bytecode so that loading the module graph again does not parse the module.
+    virtual std::span<const uint8_t> cachedModuleRecord() const { return { }; }
+    virtual void cacheModuleRecord(Vector<uint8_t>&&) const { }
 
     StringView getRange(int start, int end) const LIFETIME_BOUND
     {

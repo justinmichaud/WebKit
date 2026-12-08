@@ -26,6 +26,12 @@
 #include "config.h"
 #include "ScriptModuleLoader.h"
 
+#include <JavaScriptCore/BytecodeCacheError.h>
+#include <JavaScriptCore/CachedTypes.h>
+#include <wtf/FileHandle.h>
+#include <wtf/Scope.h>
+#include <wtf/text/CString.h>
+
 #include "CSSStyleSheet.h"
 #include "CachedCSSStyleSheet.h"
 #include "CachedModuleScriptLoader.h"
@@ -72,6 +78,232 @@
 #include <wtf/text/MakeString.h>
 
 namespace WebCore {
+
+ModuleCacheMode moduleCacheMode()
+{
+    static ModuleCacheMode mode = [] {
+        const char* value = getenv("WEBKIT_MODULE_CACHE");
+        if (!value)
+            return ModuleCacheMode::Off;
+        auto string = StringView::fromLatin1(value);
+        if (string == "bytecode"_s)
+            return ModuleCacheMode::Bytecode;
+        if (string == "graph"_s)
+            return ModuleCacheMode::Graph;
+        if (string == "nosource"_s)
+            return ModuleCacheMode::NoSource;
+        return ModuleCacheMode::Off;
+    }();
+    return mode;
+}
+
+static const String& moduleCacheDirectory()
+{
+    static NeverDestroyed<String> directory = [] {
+        String path;
+        if (const char* value = getenv("WEBKIT_MODULE_CACHE_DIR"))
+            path = String::fromUTF8(value);
+        else {
+            String temporaryDirectory = "/tmp"_s;
+#if OS(DARWIN)
+            std::array<char, PATH_MAX> buffer;
+            if (confstr(_CS_DARWIN_USER_TEMP_DIR, buffer.data(), buffer.size()))
+                temporaryDirectory = String::fromUTF8(buffer.data());
+#endif
+            path = FileSystem::pathByAppendingComponent(temporaryDirectory, "WebKitModuleCache"_s);
+        }
+        FileSystem::makeAllDirectories(path);
+        WTFLogAlways("WEBKIT_MODULE_CACHE: mode %u in %s", static_cast<unsigned>(moduleCacheMode()), reinterpret_cast<const char*>(makeUTF8CString(path).span().data()));
+        return path;
+    }();
+    return directory.get();
+}
+
+String moduleCacheFilePath(const URL& url, std::optional<unsigned> hash, ASCIILiteral suffix)
+{
+    String name = FileSystem::encodeForFileName(url.string());
+    if (hash)
+        name = makeString(*hash, '-', name);
+    return FileSystem::pathByAppendingComponent(moduleCacheDirectory(), makeString(name, suffix));
+}
+
+void ModuleCacheState::initialize(const JSC::SourceProvider&, bool isModule)
+{
+    m_enabled = isModule && moduleCacheMode() != ModuleCacheMode::Off;
+}
+
+String ModuleCacheState::path(const JSC::SourceProvider& provider, ASCIILiteral suffix) const
+{
+    return moduleCacheFilePath(provider.sourceOrigin().url(), provider.hash(), suffix);
+}
+
+RefPtr<JSC::CachedBytecode> ModuleCacheState::cachedBytecode(const JSC::SourceProvider& provider) const
+{
+    if (!m_enabled)
+        return nullptr;
+    if (!m_cachedBytecode) {
+        auto handle = FileSystem::openFile(path(provider, ".bytecode-cache"_s), FileSystem::FileOpenMode::Read);
+        if (!handle)
+            return nullptr;
+        auto mappedFileData = handle.map(FileSystem::MappedFileMode::Private);
+        if (!mappedFileData)
+            return nullptr;
+        m_cachedBytecode = JSC::CachedBytecode::create(WTF::move(*mappedFileData));
+    }
+    return m_cachedBytecode;
+}
+
+void ModuleCacheState::cacheBytecode(const JSC::SourceProvider& provider, const JSC::BytecodeCacheGenerator& generator) const
+{
+    if (!m_enabled)
+        return;
+    if (!m_cachedBytecode)
+        m_cachedBytecode = JSC::CachedBytecode::create();
+    if (auto update = generator())
+        m_cachedBytecode->addGlobalUpdate(*update);
+    // A page's modules live as long as it does: what they compiled in the first seconds is written then.
+    if (!m_commitScheduled) {
+        m_commitScheduled = true;
+        RunLoop::mainSingleton().dispatchAfter(5_s, [provider = Ref { provider }] {
+            provider->commitCachedBytecode();
+        });
+    }
+}
+
+void ModuleCacheState::updateCache(const JSC::SourceProvider&, const JSC::UnlinkedFunctionExecutable* executable, JSC::CodeSpecializationKind kind, const JSC::UnlinkedFunctionCodeBlock* codeBlock) const
+{
+    if (!m_enabled || !m_cachedBytecode)
+        return;
+    JSC::BytecodeCacheError error;
+    RefPtr cachedBytecode = JSC::encodeFunctionCodeBlock(executable->vm(), codeBlock, error);
+    if (cachedBytecode && !error.isValid())
+        m_cachedBytecode->addFunctionUpdate(executable, kind, *cachedBytecode);
+}
+
+void ModuleCacheState::commitCachedBytecode(const JSC::SourceProvider& provider) const
+{
+    if (!m_enabled || !m_cachedBytecode || !m_cachedBytecode->hasUpdates())
+        return;
+    auto clearBytecode = makeScopeExit([&] {
+        m_cachedBytecode = nullptr;
+    });
+    // No file locks: the web process's sandbox does not allow them, and one process writes this prototype's cache.
+    auto handle = FileSystem::openFile(path(provider, ".bytecode-cache"_s), FileSystem::FileOpenMode::ReadWrite);
+    if (!handle) {
+        WTFLogAlways("WEBKIT_MODULE_CACHE: cannot write %s", reinterpret_cast<const char*>(makeUTF8CString(path(provider, ".bytecode-cache"_s)).span().data()));
+        return;
+    }
+    auto fileSize = handle.size();
+    if (!fileSize)
+        return;
+    size_t cacheFileSize;
+    if (!WTF::convertSafely(*fileSize, cacheFileSize) || cacheFileSize != m_cachedBytecode->size())
+        return;
+    if (!handle.truncate(m_cachedBytecode->sizeForUpdate()))
+        return;
+    m_cachedBytecode->commitUpdates([&](off_t offset, std::span<const uint8_t> data) {
+        handle.seek(offset, FileSystem::FileSeekOrigin::Beginning);
+        handle.write(data);
+    });
+}
+
+std::span<const uint8_t> ModuleCacheState::cachedModuleRecord(const JSC::SourceProvider& provider) const
+{
+    if (!m_enabled || moduleCacheMode() < ModuleCacheMode::Graph)
+        return { };
+    if (!m_cachedModuleRecord) {
+        m_cachedModuleRecord = FileSystem::MappedFileData { };
+        if (auto handle = FileSystem::openFile(path(provider, ".module-record"_s), FileSystem::FileOpenMode::Read)) {
+            if (auto data = handle.map(FileSystem::MappedFileMode::Private))
+                m_cachedModuleRecord = WTF::move(*data);
+        }
+    }
+    return m_cachedModuleRecord->span();
+}
+
+void ModuleCacheState::cacheModuleRecord(const JSC::SourceProvider& provider, Vector<uint8_t>&& data) const
+{
+    if (!m_enabled || moduleCacheMode() < ModuleCacheMode::Graph)
+        return;
+    String filename = path(provider, ".module-record"_s);
+    if (FileSystem::fileExists(filename))
+        return;
+    if (auto handle = FileSystem::openFile(filename, FileSystem::FileOpenMode::Truncate))
+        handle.write(data.span());
+    // What a later load needs to make the module without its source: the hash that names the cached files, the
+    // length, and the source itself, read only if the engine asks for it.
+    String infoPath = moduleCacheFilePath(provider.sourceOrigin().url(), std::nullopt, ".source-info"_s);
+    if (auto handle = FileSystem::openFile(infoPath, FileSystem::FileOpenMode::Truncate)) {
+        std::array<uint32_t, 2> info { provider.hash(), provider.source().length() };
+        handle.write(asByteSpan(info));
+    }
+    if (auto handle = FileSystem::openFile(moduleCacheFilePath(provider.sourceOrigin().url(), std::nullopt, ".source"_s), FileSystem::FileOpenMode::Truncate)) {
+        auto utf8 = makeUTF8CString(provider.source());
+        handle.write(byteCast<uint8_t>(utf8.span()));
+    }
+}
+
+// A module script loaded without the network (mode nosource): the source is read from the cache only if the engine
+// asks for it, which a load whose bytecode and record are all cached should not.
+class SourcelessModuleSourceProvider final : public JSC::SourceProvider {
+public:
+    static Ref<SourcelessModuleSourceProvider> create(const URL& url, Ref<JSC::ScriptFetcher>&& fetcher, unsigned hash)
+    {
+        return adoptRef(*new SourcelessModuleSourceProvider(url, WTF::move(fetcher), hash));
+    }
+
+    unsigned hash() const final { return m_hash; }
+    StringView source() const final
+    {
+        if (m_source.isNull()) {
+            Vector<uint8_t> buffer;
+            if (auto contents = FileSystem::readEntireFile(moduleCacheFilePath(sourceOrigin().url(), std::nullopt, ".source"_s)))
+                buffer = WTF::move(*contents);
+            m_source = String::fromUTF8(buffer.span());
+            WTFLogAlways("WEBKIT_MODULE_CACHE: loading the source of %s", reinterpret_cast<const char*>(makeUTF8CString(sourceURL()).span().data()));
+            if (getenv("WEBKIT_MODULE_CACHE_BACKTRACE"))
+                WTFReportBacktrace();
+        }
+        return m_source;
+    }
+
+    RefPtr<JSC::CachedBytecode> cachedBytecode() const final { return m_moduleCache.cachedBytecode(*this); }
+    void cacheBytecode(const JSC::BytecodeCacheGenerator& generator) const final { m_moduleCache.cacheBytecode(*this, generator); }
+    void updateCache(const JSC::UnlinkedFunctionExecutable* executable, const JSC::SourceCode&, JSC::CodeSpecializationKind kind, const JSC::UnlinkedFunctionCodeBlock* codeBlock) const final { m_moduleCache.updateCache(*this, executable, kind, codeBlock); }
+    void commitCachedBytecode() const final { m_moduleCache.commitCachedBytecode(*this); }
+    std::span<const uint8_t> cachedModuleRecord() const final { return m_moduleCache.cachedModuleRecord(*this); }
+    void cacheModuleRecord(Vector<uint8_t>&& data) const final { m_moduleCache.cacheModuleRecord(*this, WTF::move(data)); }
+
+private:
+    SourcelessModuleSourceProvider(const URL& url, Ref<JSC::ScriptFetcher>&& fetcher, unsigned hash)
+        : SourceProvider(JSC::SourceOrigin { url, WTF::move(fetcher) }, String(url.string()), String(), JSC::SourceTaintedOrigin::Untainted, TextPosition(), JSC::SourceProviderSourceType::Module)
+        , m_hash(hash)
+    {
+        m_moduleCache.initialize(*this, true);
+    }
+
+    unsigned m_hash;
+    mutable String m_source;
+    ModuleCacheState m_moduleCache;
+};
+
+static std::optional<JSC::SourceCode> moduleSourceWithoutFetch(const URL& url, JSC::ScriptFetcher* fetcher)
+{
+    if (moduleCacheMode() != ModuleCacheMode::NoSource || !fetcher)
+        return std::nullopt;
+    auto handle = FileSystem::openFile(moduleCacheFilePath(url, std::nullopt, ".source-info"_s), FileSystem::FileOpenMode::Read);
+    if (!handle)
+        return std::nullopt;
+    std::array<uint32_t, 2> info;
+    if (handle.read(asMutableByteSpan(info)) != sizeof(info))
+        return std::nullopt;
+    return JSC::SourceCode(SourcelessModuleSourceProvider::create(url, Ref { *fetcher }, info[0]), 0, info[1]);
+}
+
+bool moduleCacheCanSkipFetch(const URL& url)
+{
+    return moduleCacheMode() == ModuleCacheMode::NoSource && FileSystem::fileExists(moduleCacheFilePath(url, std::nullopt, ".source-info"_s));
+}
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ScriptModuleLoader);
 
@@ -227,6 +459,18 @@ JSC::JSPromise* ScriptModuleLoader::fetch(JSC::JSGlobalObject* jsGlobalObject, J
     URL referrerURL;
     if (!referrer.isNull())
         referrerURL = referrer.isEmpty() ? baseURLForScriptWithoutURL() : responseURLFromRequestURL(referrer);
+
+    if (m_ownerType == OwnerType::Document && (!parameters || parameters->type() == JSC::ScriptFetchParameters::Type::JavaScript || parameters->type() == JSC::ScriptFetchParameters::Type::None)) {
+        if (auto sourceCode = moduleSourceWithoutFetch(completedURL, scriptFetcher.get())) {
+            m_requestURLToResponseURLMap.add(completedURL.string(), completedURL);
+            protect(m_context->eventLoop())->queueTask(TaskSource::Networking, [deferred = WTF::move(deferred), sourceCode = WTF::move(*sourceCode)] mutable {
+                deferred->fulfillWithCallback([&, sourceCode = WTF::move(sourceCode)](JSDOMGlobalObject& jsGlobalObject) mutable -> JSC::JSValue {
+                    return JSC::JSSourceCode::create(jsGlobalObject.vm(), WTF::move(sourceCode));
+                });
+            });
+            return jsPromise;
+        }
+    }
 
     if (m_ownerType == OwnerType::Document) {
         Ref loader = CachedModuleScriptLoader::create(*this, deferred.get(), *downcast<CachedScriptFetcher>(scriptFetcher.get()), WTF::move(parameters));

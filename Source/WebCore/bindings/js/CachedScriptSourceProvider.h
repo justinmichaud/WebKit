@@ -30,8 +30,39 @@
 #include "CachedScript.h"
 #include "CachedScriptFetcher.h"
 #include <JavaScriptCore/SourceProvider.h>
+#include <wtf/FileSystem.h>
 
 namespace WebCore {
+
+// Prototype: WEBKIT_MODULE_CACHE (passed to the web process as __XPC_WEBKIT_MODULE_CACHE) caches module scripts on
+// disk, in WEBKIT_MODULE_CACHE_DIR or the web process's temporary directory: "bytecode" their bytecode,
+// "graph" their bytecode and module record, "nosource" both and then loads a cached module without the network.
+enum class ModuleCacheMode : uint8_t { Off, Bytecode, Graph, NoSource };
+ModuleCacheMode moduleCacheMode();
+String moduleCacheFilePath(const URL&, std::optional<unsigned> hash, ASCIILiteral suffix);
+bool moduleCacheCanSkipFetch(const URL&);
+
+// The disk state of one module script's cached bytecode and record, shared by the providers of a fetched module and of
+// one loaded without its source.
+class ModuleCacheState {
+public:
+    void initialize(const JSC::SourceProvider&, bool isModule);
+    RefPtr<JSC::CachedBytecode> cachedBytecode(const JSC::SourceProvider&) const;
+    void cacheBytecode(const JSC::SourceProvider&, const JSC::BytecodeCacheGenerator&) const;
+    void updateCache(const JSC::SourceProvider&, const JSC::UnlinkedFunctionExecutable*, JSC::CodeSpecializationKind, const JSC::UnlinkedFunctionCodeBlock*) const;
+    void commitCachedBytecode(const JSC::SourceProvider&) const;
+    std::span<const uint8_t> cachedModuleRecord(const JSC::SourceProvider&) const;
+    void cacheModuleRecord(const JSC::SourceProvider&, Vector<uint8_t>&&) const;
+    bool enabled() const { return m_enabled; }
+
+private:
+    String path(const JSC::SourceProvider&, ASCIILiteral suffix) const;
+
+    mutable RefPtr<JSC::CachedBytecode> m_cachedBytecode;
+    mutable std::optional<FileSystem::MappedFileData> m_cachedModuleRecord;
+    mutable bool m_commitScheduled { false };
+    bool m_enabled { false };
+};
 
 class CachedScriptSourceProvider final : public JSC::SourceProvider, public CachedResourceClient {
     WTF_MAKE_TZONE_ALLOCATED(CachedScriptSourceProvider);
@@ -50,6 +81,13 @@ public:
     unsigned hash() const final;
     StringView source() const final;
 
+    RefPtr<JSC::CachedBytecode> cachedBytecode() const final { return m_moduleCache.cachedBytecode(*this); }
+    void cacheBytecode(const JSC::BytecodeCacheGenerator& generator) const final { m_moduleCache.cacheBytecode(*this, generator); }
+    void updateCache(const JSC::UnlinkedFunctionExecutable* executable, const JSC::SourceCode&, JSC::CodeSpecializationKind kind, const JSC::UnlinkedFunctionCodeBlock* codeBlock) const final { m_moduleCache.updateCache(*this, executable, kind, codeBlock); }
+    void commitCachedBytecode() const final { m_moduleCache.commitCachedBytecode(*this); }
+    std::span<const uint8_t> cachedModuleRecord() const final { return m_moduleCache.cachedModuleRecord(*this); }
+    void cacheModuleRecord(Vector<uint8_t>&& data) const final { m_moduleCache.cacheModuleRecord(*this, WTF::move(data)); }
+
     void withSourceConcurrently(const ScopedLambda<void(StringView)>& function) const final
     {
         // This can be called on any thread, including GC threads, so m_cachedScript cannot be protected here.
@@ -62,9 +100,11 @@ private:
         , m_cachedScript(cachedScript)
     {
         cachedScript->addClient(*this);
+        m_moduleCache.initialize(*this, sourceType == JSC::SourceProviderSourceType::Module);
     }
 
     const CachedResourceHandle<CachedScript> m_cachedScript;
+    ModuleCacheState m_moduleCache;
 };
 
 inline unsigned CachedScriptSourceProvider::hash() const

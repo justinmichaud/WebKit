@@ -56,6 +56,9 @@ public:
 
     inline static Structure* createStructure(VM&, JSGlobalObject*, JSValue);
     static JSModuleRecord* create(JSGlobalObject*, VM&, Structure*, const Identifier&, const SourceCode&, CodeFeatures);
+    // A record from the bytes serialize() wrote, or null when they are not a record this build wrote.
+    static JSModuleRecord* tryCreateFromSerialized(JSGlobalObject*, const Identifier& moduleKey, const SourceCode&, std::span<const uint8_t>);
+    Vector<uint8_t> serialize() const;
 
     JS_EXPORT_PRIVATE JSValue evaluate(JSGlobalObject*, JSValue sentValue, JSValue resumeMode);
 

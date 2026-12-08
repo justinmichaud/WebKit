@@ -1305,11 +1305,33 @@ static bool fetchScriptFromLocalFileSystem(const String& fileName, Vector<char>&
     return true;
 }
 
-class ShellSourceProvider final : public StringSourceProvider {
+class ShellSourceProvider final : public SourceProvider {
 public:
     static Ref<ShellSourceProvider> create(const String& source, const SourceOrigin& sourceOrigin, String&& sourceURL, const TextPosition& startPosition, SourceProviderSourceType sourceType)
     {
         return adoptRef(*new ShellSourceProvider(source, sourceOrigin, WTF::move(sourceURL), startPosition, sourceType));
+    }
+
+    // A module whose source is not read until something asks for it: --diskCacheSkipModuleSource, with the hash and
+    // length of the source an earlier run cached the bytecode and the module record of.
+    static Ref<ShellSourceProvider> createWithoutSource(const SourceOrigin& sourceOrigin, String&& sourceURL, unsigned hash)
+    {
+        Ref provider = adoptRef(*new ShellSourceProvider(String(), sourceOrigin, WTF::move(sourceURL), TextPosition(), SourceProviderSourceType::Module));
+        provider->m_hash = hash;
+        provider->m_sourceIsLoaded = false;
+        return provider;
+    }
+
+    unsigned hash() const final
+    {
+        return m_sourceIsLoaded ? m_source.hash() : m_hash;
+    }
+
+    StringView source() const final
+    {
+        if (!m_sourceIsLoaded)
+            loadSource();
+        return m_source;
     }
 
     ~ShellSourceProvider() final
@@ -1343,6 +1365,31 @@ public:
         auto update = generator();
         if (update)
             m_cachedBytecode->addGlobalUpdate(*update);
+    }
+
+    std::span<const uint8_t> cachedModuleRecord() const final
+    {
+        if (!cacheEnabled())
+            return { };
+        if (!m_cachedModuleRecord) {
+            m_cachedModuleRecord = FileSystem::MappedFileData { };
+            if (auto handle = FileSystem::openFile(makeString(cachePath(), ".module-record"_s), FileSystem::FileOpenMode::Read)) {
+                if (auto data = handle.map(FileSystem::MappedFileMode::Private))
+                    m_cachedModuleRecord = WTF::move(*data);
+            }
+        }
+        return m_cachedModuleRecord->span();
+    }
+
+    void cacheModuleRecord(Vector<uint8_t>&& data) const final
+    {
+        if (!cacheEnabled())
+            return;
+        String filename = makeString(cachePath(), ".module-record"_s);
+        if (FileSystem::fileExists(filename))
+            return;
+        if (auto handle = FileSystem::openFile(filename, FileSystem::FileOpenMode::Truncate))
+            handle.write(data.span());
     }
 
     void commitCachedBytecode() const final
@@ -1387,7 +1434,7 @@ private:
             return { };
         String cachePath { Options::diskCachePath() };
         String filename = FileSystem::encodeForFileName(FileSystem::lastComponentOfPathIgnoringTrailingSlash(sourceOrigin().url().fileSystemPath()));
-        return FileSystem::pathByAppendingComponent(cachePath, makeString(source().hash(), '-', filename, ".bytecode-cache"_s));
+        return FileSystem::pathByAppendingComponent(cachePath, makeString(hash(), '-', filename, ".bytecode-cache"_s));
     }
 
     void loadBytecode() const
@@ -1410,8 +1457,24 @@ private:
         m_cachedBytecode = CachedBytecode::create(WTF::move(*mappedFileData));
     }
 
+    void loadSource() const
+    {
+        Vector<char> buffer;
+        if (!fillBufferWithContentsOfFile(sourceOrigin().url().fileSystemPath(), buffer))
+            CRASH();
+        m_source = stringFromUTF(buffer);
+        m_sourceIsLoaded = true;
+        if (m_source.hash() != m_hash)
+            dataLogLn("diskCacheSkipModuleSource: ", sourceURL(), " changed since its bytecode was cached");
+        if (Options::diskCacheSkipModuleSourceVerbose()) [[unlikely]] {
+            dataLogLn("diskCacheSkipModuleSource: loading the source of ", sourceURL());
+            WTFReportBacktrace();
+        }
+    }
+
     ShellSourceProvider(const String& source, const SourceOrigin& sourceOrigin, String&& sourceURL, const TextPosition& startPosition, SourceProviderSourceType sourceType)
-        : StringSourceProvider(source, sourceOrigin, SourceTaintedOrigin::Untainted, WTF::move(sourceURL), startPosition, sourceType)
+        : SourceProvider(sourceOrigin, WTF::move(sourceURL), String(), SourceTaintedOrigin::Untainted, startPosition, sourceType)
+        , m_source(source.isNull() ? emptyString() : source)
         // Workers started via $.agent.start are not shut down in a synchronous manner, and it
         // is possible the main thread terminates the process while a worker is writing its
         // bytecode cache, which results in intermittent test failures. As $.agent.start is only
@@ -1422,7 +1485,11 @@ private:
 
     NODELETE bool cacheEnabled() const { return m_cacheEnabled; }
 
+    mutable String m_source;
+    mutable bool m_sourceIsLoaded { true };
+    unsigned m_hash { 0 };
     mutable RefPtr<CachedBytecode> m_cachedBytecode;
+    mutable std::optional<FileSystem::MappedFileData> m_cachedModuleRecord;
     const bool m_cacheEnabled;
 };
 
@@ -1480,6 +1547,53 @@ static bool fetchModuleFromLocalFileSystem(const URL& fileURL, Vector& buffer)
     return result;
 }
 
+// --moduleFetchSchedule: how long a page's network took to deliver each module, so that a load of a module graph from
+// the file system waits for its modules as the page did. A preloaded module's fetch is issued with the first fetch.
+struct ModuleFetchTime {
+    bool preload { false };
+    Seconds duration;
+};
+
+static const HashMap<String, ModuleFetchTime>& moduleFetchSchedule()
+{
+    static NeverDestroyed<HashMap<String, ModuleFetchTime>> schedule = [] {
+        HashMap<String, ModuleFetchTime> result;
+        Vector<char> buffer;
+        if (!Options::moduleFetchSchedule() || !fillBufferWithContentsOfFile(String { Options::moduleFetchSchedule() }, buffer))
+            return result;
+        for (auto line : StringView(stringFromUTF(buffer)).split('\n')) {
+            auto fields = line.toString().split(' ');
+            if (fields.size() != 3)
+                continue;
+            result.set(fields[0], ModuleFetchTime { fields[1] == "1"_s, Seconds::fromMilliseconds(fields[2].toDouble()) });
+        }
+        return result;
+    }();
+    return schedule.get();
+}
+
+static void resolveModuleFetch(JSGlobalObject* globalObject, JSPromise* promise, JSSourceCode* sourceCode, const URL& moduleURL)
+{
+    VM& vm = globalObject->vm();
+    auto& schedule = moduleFetchSchedule();
+    auto entry = schedule.find(moduleURL.lastPathComponent().toString());
+    if (entry == schedule.end()) {
+        promise->resolve(globalObject, vm, sourceCode);
+        return;
+    }
+    static MonotonicTime firstFetch = MonotonicTime::now();
+    MonotonicTime now = MonotonicTime::now();
+    Seconds delay = ((entry->value.preload ? firstFetch : now) + entry->value.duration) - now;
+    auto ticket = vm.deferredWorkTimer->addPendingWork(DeferredWorkTimer::WorkType::AtSomePoint, vm, promise, { sourceCode });
+    RunLoop::currentSingleton().dispatchAfter(std::max(delay, 0_s), [ticket = WTF::move(ticket), vmPtr = &vm] {
+        vmPtr->deferredWorkTimer->scheduleWorkSoonIfActive(ticket, [](DeferredWorkTimer::Ticket& ticket) {
+            auto* promise = uncheckedDowncast<JSPromise>(ticket.target());
+            JSGlobalObject* globalObject = promise->realm();
+            promise->resolve(globalObject, globalObject->vm(), ticket.dependencies()[0]);
+        });
+    });
+}
+
 JSPromise* GlobalObject::moduleLoaderFetch(JSGlobalObject* globalObject, JSModuleLoader*, JSValue key, const String&, RefPtr<ScriptFetchParameters> attributes, RefPtr<ScriptFetcher>)
 {
     VM& vm = globalObject->vm();
@@ -1499,6 +1613,25 @@ JSPromise* GlobalObject::moduleLoaderFetch(JSGlobalObject* globalObject, JSModul
     ASSERT(moduleURL.protocolIsFile());
     // Strip the URI from our key so Errors print canonical system paths.
     moduleKey = moduleURL.fileSystemPath();
+
+    // --diskCacheSkipModuleSource: an earlier run cached this module's bytecode and record and wrote down its
+    // source's hash and length, so the source is not read (a page would not fetch it) unless something needs it.
+    String sourceInfoPath;
+    if (Options::diskCachePath() && Worker::current().isMain() && (!attributes || attributes->type() == ScriptFetchParameters::Type::JavaScript)) {
+        sourceInfoPath = FileSystem::pathByAppendingComponent(String { Options::diskCachePath() }, makeString(FileSystem::encodeForFileName(moduleKey), ".source-info"_s));
+        if (Options::diskCacheSkipModuleSource()) {
+            if (auto handle = FileSystem::openFile(sourceInfoPath, FileSystem::FileOpenMode::Read)) {
+                std::array<uint32_t, 2> info;
+                if (handle.read(asMutableByteSpan(info)) == sizeof(info)) {
+                    Ref provider = ShellSourceProvider::createWithoutSource(SourceOrigin { moduleURL }, WTF::move(moduleKey), info[0]);
+                    auto sourceCode = JSSourceCode::create(vm, SourceCode(WTF::move(provider), 0, info[1]));
+                    scope.release();
+                    promise->resolve(globalObject, vm, sourceCode);
+                    return promise;
+                }
+            }
+        }
+    }
 
     Vector<uint8_t> buffer;
     if (!fetchModuleFromLocalFileSystem(moduleURL, buffer))
@@ -1540,9 +1673,16 @@ JSPromise* GlobalObject::moduleLoaderFetch(JSGlobalObject* globalObject, JSModul
     }
 #endif
 
-    auto sourceCode = JSSourceCode::create(vm, jscSource(stringFromUTF(buffer), SourceOrigin { moduleURL }, WTF::move(moduleKey), TextPosition(), SourceProviderSourceType::Module));
+    auto source = jscSource(stringFromUTF(buffer), SourceOrigin { moduleURL }, WTF::move(moduleKey), TextPosition(), SourceProviderSourceType::Module);
+    if (!sourceInfoPath.isNull() && !FileSystem::fileExists(sourceInfoPath)) {
+        if (auto handle = FileSystem::openFile(sourceInfoPath, FileSystem::FileOpenMode::Truncate)) {
+            std::array<uint32_t, 2> info { source.provider()->hash(), static_cast<uint32_t>(source.length()) };
+            handle.write(asByteSpan(info));
+        }
+    }
+    auto sourceCode = JSSourceCode::create(vm, WTF::move(source));
     scope.release();
-    promise->resolve(globalObject, vm, sourceCode);
+    resolveModuleFetch(globalObject, promise, sourceCode, moduleURL);
     return promise;
 }
 

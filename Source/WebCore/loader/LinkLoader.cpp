@@ -380,6 +380,8 @@ void LinkLoader::preconnectIfNeeded(const LinkLoadParameters& params, Document& 
     });
 }
 
+bool moduleCacheCanSkipFetch(const URL&);
+
 RefPtr<LinkPreloadResourceClient> LinkLoader::preloadIfNeeded(const LinkLoadParameters& params, Document& document, LinkLoader* loader)
 {
     std::optional<CachedResource::Type> type;
@@ -420,6 +422,9 @@ RefPtr<LinkPreloadResourceClient> LinkLoader::preloadIfNeeded(const LinkLoadPara
             document.addConsoleMessage(MessageSource::Network, MessageLevel::Error, "<link rel=preload> has an invalid `imagesrcset` value"_s);
         return nullptr;
     }
+    // Module cache prototype: a module that will load without the network is not preloaded from it either.
+    if (params.relAttribute.isLinkModulePreload && moduleCacheCanSkipFetch(url))
+        return nullptr;
     auto queries = MQ::MediaQueryParser::parse(params.media, document.cssParserContext());
     if (!MQ::MediaQueryEvaluator { screenAtom(), document }.evaluate(queries))
         return nullptr;

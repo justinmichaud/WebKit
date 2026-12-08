@@ -174,4 +174,217 @@ ModuleProgramExecutable* JSModuleRecord::getOrMakeExecutable(JSGlobalObject* glo
     RELEASE_AND_RETURN(scope, executable);
 }
 
+// The serialized record: the requests, import, export and star export entries in the order the analyzer added them, so
+// that a record made from it links and evaluates as the parsed one does. A string is a tag, then for a string its
+// length and characters; the one symbol a record holds is the local name of `export default <expression>`.
+static constexpr uint32_t serializedModuleRecordVersion = 1;
+
+namespace {
+
+enum class SerializedString : uint8_t { Null, Latin1, Char16, StarDefault };
+
+class ModuleRecordEncoder {
+public:
+    template<typename T> void encode(T value)
+    {
+        static_assert(std::is_trivially_copyable_v<T>);
+        m_buffer.append(asByteSpan(value));
+    }
+
+    void encode(UniquedStringImpl* string)
+    {
+        if (!string) {
+            encode(SerializedString::Null);
+            return;
+        }
+        if (string->isSymbol()) {
+            if (string != Identifiers::starDefaultPrivateName().impl())
+                m_failed = true;
+            encode(SerializedString::StarDefault);
+            return;
+        }
+        encode(string->is8Bit() ? SerializedString::Latin1 : SerializedString::Char16);
+        encode(string->length());
+        if (string->is8Bit())
+            m_buffer.append(asBytes(string->span8()));
+        else
+            m_buffer.append(asBytes(string->span16()));
+    }
+
+    void encode(const Identifier& identifier) { encode(identifier.impl()); }
+
+    Vector<uint8_t> take() { return m_failed ? Vector<uint8_t> { } : WTF::move(m_buffer); }
+
+private:
+    Vector<uint8_t> m_buffer;
+    bool m_failed { false };
+};
+
+class ModuleRecordDecoder {
+public:
+    ModuleRecordDecoder(VM& vm, std::span<const uint8_t> data)
+        : m_vm(vm)
+        , m_data(data)
+    {
+    }
+
+    template<typename T> bool decode(T& value)
+    {
+        static_assert(std::is_trivially_copyable_v<T>);
+        if (m_data.size() < sizeof(T))
+            return false;
+        memcpySpan(asMutableByteSpan(value), consumeSpan(m_data, sizeof(T)));
+        return true;
+    }
+
+    bool decode(Identifier& identifier)
+    {
+        SerializedString tag;
+        if (!decode(tag))
+            return false;
+        switch (tag) {
+        case SerializedString::Null:
+            identifier = Identifier();
+            return true;
+        case SerializedString::StarDefault:
+            identifier = Identifiers::starDefaultPrivateName();
+            return true;
+        case SerializedString::Latin1:
+        case SerializedString::Char16: {
+            unsigned length;
+            if (!decode(length))
+                return false;
+            size_t size = tag == SerializedString::Latin1 ? length : length * sizeof(char16_t);
+            if (m_data.size() < size)
+                return false;
+            auto bytes = consumeSpan(m_data, size);
+            if (tag == SerializedString::Latin1)
+                identifier = Identifier::fromString(m_vm, spanReinterpretCast<const Latin1Character>(bytes));
+            else
+                identifier = Identifier::fromString(m_vm, spanReinterpretCast<const char16_t>(bytes));
+            return true;
+        }
+        }
+        return false;
+    }
+
+    bool atEnd() const { return m_data.empty(); }
+
+private:
+    VM& m_vm;
+    std::span<const uint8_t> m_data;
+};
+
+}
+
+Vector<uint8_t> JSModuleRecord::serialize() const
+{
+    ModuleRecordEncoder encoder;
+    encoder.encode(serializedModuleRecordVersion);
+    encoder.encode(m_features);
+    encoder.encode(hasTLA());
+
+    encoder.encode(static_cast<uint32_t>(requestedModules().size()));
+    for (auto& request : requestedModules()) {
+        encoder.encode(request.m_specifier);
+        encoder.encode(!!request.m_attributes);
+        if (request.m_attributes)
+            encoder.encode(request.m_attributes->type());
+        encoder.encode(request.m_phase);
+    }
+
+    encoder.encode(static_cast<uint32_t>(importEntries().size()));
+    for (auto& [localName, entry] : importEntries()) {
+        encoder.encode(entry.type);
+        encoder.encode(entry.phase);
+        encoder.encode(entry.moduleRequestType);
+        encoder.encode(entry.moduleRequest);
+        encoder.encode(entry.importName);
+        encoder.encode(entry.localName);
+    }
+
+    encoder.encode(static_cast<uint32_t>(exportEntries().size()));
+    for (auto& [exportName, entry] : exportEntries()) {
+        encoder.encode(entry.type);
+        encoder.encode(entry.moduleRequestType);
+        encoder.encode(entry.exportName);
+        encoder.encode(entry.moduleName);
+        encoder.encode(entry.importName);
+        encoder.encode(entry.localName);
+    }
+
+    encoder.encode(static_cast<uint32_t>(starExportEntries().size()));
+    for (auto& [moduleName, type] : starExportEntries()) {
+        encoder.encode(moduleName.get());
+        encoder.encode(type);
+    }
+    return encoder.take();
+}
+
+JSModuleRecord* JSModuleRecord::tryCreateFromSerialized(JSGlobalObject* globalObject, const Identifier& moduleKey, const SourceCode& sourceCode, std::span<const uint8_t> data)
+{
+    VM& vm = globalObject->vm();
+    ModuleRecordDecoder decoder(vm, data);
+
+    uint32_t version;
+    CodeFeatures features;
+    bool hasTLA;
+    if (!decoder.decode(version) || version != serializedModuleRecordVersion || !decoder.decode(features) || !decoder.decode(hasTLA))
+        return nullptr;
+
+    JSModuleRecord* moduleRecord = create(globalObject, vm, globalObject->moduleRecordStructure(), moduleKey, sourceCode, features);
+    moduleRecord->setHasTLA(hasTLA);
+
+    uint32_t count;
+    if (!decoder.decode(count))
+        return nullptr;
+    for (uint32_t i = 0; i < count; ++i) {
+        Identifier specifier;
+        bool hasAttributes;
+        ScriptFetchParameters::Type type = ScriptFetchParameters::Type::None;
+        ModulePhase phase;
+        if (!decoder.decode(specifier) || !decoder.decode(hasAttributes) || (hasAttributes && !decoder.decode(type)) || !decoder.decode(phase))
+            return nullptr;
+        moduleRecord->appendRequestedModule(specifier, hasAttributes ? RefPtr { ScriptFetchParameters::create(type) } : nullptr, phase);
+    }
+
+    if (!decoder.decode(count))
+        return nullptr;
+    for (uint32_t i = 0; i < count; ++i) {
+        ImportEntry entry;
+        if (!decoder.decode(entry.type) || !decoder.decode(entry.phase) || !decoder.decode(entry.moduleRequestType)
+            || !decoder.decode(entry.moduleRequest) || !decoder.decode(entry.importName) || !decoder.decode(entry.localName))
+            return nullptr;
+        moduleRecord->addImportEntry(entry);
+    }
+
+    if (!decoder.decode(count))
+        return nullptr;
+    for (uint32_t i = 0; i < count; ++i) {
+        ExportEntry entry;
+        if (!decoder.decode(entry.type) || !decoder.decode(entry.moduleRequestType) || !decoder.decode(entry.exportName)
+            || !decoder.decode(entry.moduleName) || !decoder.decode(entry.importName) || !decoder.decode(entry.localName))
+            return nullptr;
+        moduleRecord->addExportEntry(entry);
+    }
+
+    if (!decoder.decode(count))
+        return nullptr;
+    for (uint32_t i = 0; i < count; ++i) {
+        Identifier moduleName;
+        ScriptFetchParameters::Type type;
+        if (!decoder.decode(moduleName) || !decoder.decode(type))
+            return nullptr;
+        moduleRecord->addStarExportEntry(moduleName, type);
+    }
+
+    if (!decoder.atEnd())
+        return nullptr;
+
+    if (Options::dumpModuleRecord()) [[unlikely]]
+        moduleRecord->dump();
+
+    return moduleRecord;
+}
+
 } // namespace JSC
