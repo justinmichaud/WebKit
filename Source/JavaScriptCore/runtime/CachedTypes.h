@@ -28,13 +28,20 @@
 #include <JavaScriptCore/JSCast.h>
 #include <JavaScriptCore/ParserModes.h>
 #include <JavaScriptCore/VariableEnvironment.h>
+#include <wtf/Condition.h>
 #include <wtf/FileSystem.h>
 #include <wtf/HashMap.h>
+#include <wtf/Lock.h>
+#include <memory>
+#include <wtf/ThreadSafeRefCounted.h>
+#include <wtf/TZoneMalloc.h>
 
 namespace JSC {
 
 class BytecodeCacheError;
+class BytecodePredecodeState;
 class CachedBytecode;
+class Predecoder;
 class SourceCodeKey;
 class SourceProvider;
 class UnlinkedCodeBlock;
@@ -97,6 +104,12 @@ public:
     void addLeafExecutable(const UnlinkedFunctionExecutable*, ptrdiff_t);
     NODELETE RefPtr<SourceProvider> provider() const;
 
+    // Prototype (useOffThreadBytecodeDecode): the strings and TDZ environments a helper thread decoded ahead of
+    // time, keyed by the offset of their cached object. Each one taken is handed over as if decoded here.
+    void setPredecodeState(RefPtr<BytecodePredecodeState>&&);
+    UniquedStringImpl* takePredecodedString(ptrdiff_t);
+    CompactTDZEnvironment* takePredecodedEnvironment(ptrdiff_t);
+
     template<typename Functor>
     void addFinalizer(const Functor&);
 
@@ -109,6 +122,49 @@ private:
     Vector<std::function<void()>> m_finalizers;
     HashMap<CompactTDZEnvironment*, CompactTDZEnvironmentMap::Handle> m_environmentToHandleMap;
     const RefPtr<SourceProvider> m_provider;
+    RefPtr<BytecodePredecodeState> m_predecodeState;
+};
+
+// Prototype (useOffThreadBytecodeDecode): a helper thread decodes the parts of a bytecode cache file that need no VM
+// (strings, atomized into the atom string table all threads share, and TDZ environments), so that the main thread's
+// decode of the file's code blocks only picks them up. The cells are still made on the main thread.
+class BytecodePredecodeState : public ThreadSafeRefCounted<BytecodePredecodeState> {
+    WTF_MAKE_NONCOPYABLE(BytecodePredecodeState);
+    WTF_MAKE_TZONE_ALLOCATED(BytecodePredecodeState);
+
+public:
+    // The data must outlive the helper's work: its owner calls cancelAndWait() before releasing it.
+    static Ref<BytecodePredecodeState> start(std::span<const uint8_t>);
+    ~BytecodePredecodeState();
+
+    void cancelAndWait();
+
+    UniquedStringImpl* takeString(ptrdiff_t) WTF_IGNORES_THREAD_SAFETY_ANALYSIS;
+    CompactTDZEnvironment* takeEnvironment(ptrdiff_t) WTF_IGNORES_THREAD_SAFETY_ANALYSIS;
+
+    // Helper thread.
+    void run();
+    std::span<const uint8_t> data() const { return m_data; }
+    bool isCancelled() const { return m_cancelled.load(std::memory_order_relaxed); }
+    void publish(Vector<std::pair<ptrdiff_t, UniquedStringImpl*>>&, Vector<std::pair<ptrdiff_t, CompactTDZEnvironment*>>&);
+
+private:
+    explicit BytecodePredecodeState(std::span<const uint8_t>);
+
+    void clear() WTF_REQUIRES_LOCK(m_lock);
+
+    const std::span<const uint8_t> m_data;
+    Lock m_lock;
+    Condition m_condition;
+    std::atomic<bool> m_cancelled { false };
+    // Set once the helper is done: from then on the main thread takes without the lock.
+    std::atomic<bool> m_finished { false };
+    bool m_running WTF_GUARDED_BY_LOCK(m_lock) { false };
+    // Between the two stages of run(), what the helper has walked. Used by the helper thread only.
+    std::unique_ptr<Predecoder> m_predecoder;
+    // Each value holds a reference (a string) or is owned (an environment) until taken; taken ones are set to null.
+    HashMap<ptrdiff_t, UniquedStringImpl*> m_strings WTF_GUARDED_BY_LOCK(m_lock);
+    HashMap<ptrdiff_t, CompactTDZEnvironment*> m_environments WTF_GUARDED_BY_LOCK(m_lock);
 };
 
 JS_EXPORT_PRIVATE RefPtr<CachedBytecode> encodeCodeBlock(VM&, const SourceCodeKey&, const UnlinkedCodeBlock*);

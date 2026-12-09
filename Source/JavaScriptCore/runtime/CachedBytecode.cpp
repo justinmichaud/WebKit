@@ -33,6 +33,19 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
 
+CachedBytecode::~CachedBytecode()
+{
+    if (m_predecodeState)
+        m_predecodeState->cancelAndWait();
+}
+
+void CachedBytecode::startPredecode()
+{
+    if (m_predecodeState || !m_payload.size())
+        return;
+    m_predecodeState = BytecodePredecodeState::start(m_payload.span());
+}
+
 void CachedBytecode::addGlobalUpdate(Ref<CachedBytecode> bytecode)
 {
     ASSERT(m_updates.isEmpty());
@@ -62,6 +75,9 @@ void CachedBytecode::copyLeafExecutables(const CachedBytecode& bytecode)
 
 void CachedBytecode::commitUpdates(NOESCAPE const ForEachUpdateCallback& callback) const
 {
+    // The file the payload maps is about to be written.
+    if (m_predecodeState)
+        m_predecodeState->cancelAndWait();
     off_t offset = m_payload.size();
     for (const auto& update : m_updates) {
         const CachePayload* payload = nullptr;

@@ -1156,6 +1156,12 @@ JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identi
     if (Options::useModuleRecordCache()) {
         if (auto cachedRecord = sourceCode.provider()->cachedModuleRecord(); !cachedRecord.empty()) {
             if (auto* moduleRecord = JSModuleRecord::tryCreateFromSerialized(globalObject, moduleKey, sourceCode, cachedRecord)) {
+                // The module's code blocks are decoded when the graph is linked and run: start on what of that needs
+                // no VM now.
+                if (Options::useOffThreadBytecodeDecode()) {
+                    if (RefPtr cachedBytecode = sourceCode.provider()->cachedBytecode())
+                        cachedBytecode->startPredecode();
+                }
                 promise->fulfill(vm, moduleRecord);
                 RELEASE_AND_RETURN(scope, promise);
             }

@@ -633,6 +633,10 @@ bool hasCapacityToUseLargeGigacage();
     v(OptionString, moduleFetchSchedule, nullptr, Restricted, "jsc shell: a file of lines '<module file name> <preload 0|1> <ms>': each module's fetch completes that long after it was issued, or after the first fetch for a preloaded module, as a page's network would"_s) \
     v(Bool, diskCacheSkipModuleSource, false, Restricted, "jsc shell: do not read a module whose bytecode and record diskCachePath holds, until its source is needed"_s) \
     v(Bool, diskCacheSkipModuleSourceVerbose, false, Restricted, "jsc shell: log what needed the source of a module diskCacheSkipModuleSource did not read"_s) \
+    v(Bool, useOffThreadBytecodeDecode, false, Normal, "Decode the strings and TDZ environments of a bytecode cache file on a helper thread, from when its module is made from a cached record, for the main thread's decode of its code blocks to pick up"_s) \
+    v(Unsigned, offThreadBytecodeDecodeThreads, 1, Normal, "Number of helper threads for useOffThreadBytecodeDecode"_s) \
+    v(Bool, reportOffThreadBytecodeDecode, false, Normal, "At exit, log how much of the decode useOffThreadBytecodeDecode moved to its helper threads"_s) \
+    v(Bool, offThreadBytecodeDecodeTake, true, Normal, "Debug: false runs useOffThreadBytecodeDecode's helpers but decodes everything on the main thread, to measure their interference"_s) \
     v(Bool, validateAbstractInterpreterState, false, Restricted, nullptr) \
     v(Double, validateAbstractInterpreterStateProbability, 0.5, Normal, nullptr) \
     v(OptionString, dumpJITMemoryPath, nullptr, Restricted, nullptr) \

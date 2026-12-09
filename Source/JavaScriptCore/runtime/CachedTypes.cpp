@@ -48,7 +48,9 @@
 #include <wtf/InlineMap.h>
 #include <wtf/MallocSpan.h>
 #include <wtf/Packed.h>
+#include <wtf/Deque.h>
 #include <wtf/StdLibExtras.h>
+#include <wtf/Threading.h>
 #include <wtf/UUID.h>
 #include <wtf/text/AtomStringImpl.h>
 
@@ -73,6 +75,62 @@ struct SourceTypeImpl<T, std::enable_if_t<!std::is_fundamental<T>::value && !std
 
 template<typename T>
 using SourceType = typename SourceTypeImpl<T>::type;
+
+class CachedCompactTDZEnvironment;
+class CachedFunctionCodeBlock;
+template<typename T> class CachedUniquedStringImplBase;
+
+// Prototype (useOffThreadBytecodeDecode): walks the code blocks of a cached file on a helper thread, atomizing the
+// strings and building the TDZ environments that need no VM, and publishes them to its BytecodePredecodeState in
+// batches, one per code block. It follows offsets only within the file.
+class Predecoder {
+    WTF_MAKE_NONCOPYABLE(Predecoder);
+    WTF_MAKE_TZONE_ALLOCATED(Predecoder);
+
+public:
+    explicit Predecoder(BytecodePredecodeState& state)
+        : m_state(state)
+        , m_data(state.data())
+    {
+    }
+
+    bool contains(const void* ptr, size_t size) const
+    {
+        uintptr_t address = std::bit_cast<uintptr_t>(ptr);
+        uintptr_t begin = std::bit_cast<uintptr_t>(m_data.data());
+        uintptr_t end = begin + m_data.size();
+        return address >= begin && address <= end && size <= end - address;
+    }
+
+    ptrdiff_t offsetOf(const void* ptr) const { return static_cast<const uint8_t*>(ptr) - m_data.data(); }
+
+    bool firstVisit(const void* ptr)
+    {
+        ptrdiff_t offset = offsetOf(ptr);
+        return offset > 0 && m_visited.add(offset).isNewEntry;
+    }
+
+    bool isCancelled() const { return m_state.isCancelled(); }
+
+    template<typename T>
+    UniquedStringImpl* string(const CachedUniquedStringImplBase<T>*);
+    void environment(const CachedCompactTDZEnvironment*);
+    void enqueue(const CachedFunctionCodeBlock*);
+    void runTopLevel();
+    void runFunctions();
+    void flush() { m_state.publish(m_pendingStrings, m_pendingEnvironments); }
+
+private:
+    BytecodePredecodeState& m_state;
+    const std::span<const uint8_t> m_data;
+    // What this thread atomized, by offset, null for strings it cannot make (symbols). Not owning: every one is
+    // published with a reference, and the state, or the Decoder that takes it, keeps it until this thread is done.
+    HashMap<ptrdiff_t, UniquedStringImpl*> m_strings;
+    HashSet<ptrdiff_t> m_visited;
+    Deque<const CachedFunctionCodeBlock*> m_worklist;
+    Vector<std::pair<ptrdiff_t, UniquedStringImpl*>> m_pendingStrings;
+    Vector<std::pair<ptrdiff_t, CompactTDZEnvironment*>> m_pendingEnvironments;
+};
 
 class Encoder {
     WTF_MAKE_NONCOPYABLE(Encoder);
@@ -293,8 +351,30 @@ Decoder::Decoder(VM& vm, Ref<CachedBytecode> cachedBytecode, RefPtr<SourceProvid
 
 Decoder::~Decoder()
 {
+    // The helper thread may still use strings this Decoder took, whose references the finalizers drop.
+    if (m_predecodeState)
+        m_predecodeState->cancelAndWait();
     for (auto& finalizer : m_finalizers)
         finalizer();
+}
+
+void Decoder::setPredecodeState(RefPtr<BytecodePredecodeState>&& state)
+{
+    m_predecodeState = WTF::move(state);
+}
+
+UniquedStringImpl* Decoder::takePredecodedString(ptrdiff_t offset)
+{
+    if (!m_predecodeState)
+        return nullptr;
+    return m_predecodeState->takeString(offset);
+}
+
+CompactTDZEnvironment* Decoder::takePredecodedEnvironment(ptrdiff_t offset)
+{
+    if (!m_predecodeState)
+        return nullptr;
+    return m_predecodeState->takeEnvironment(offset);
 }
 
 Ref<Decoder> Decoder::create(VM& vm, Ref<CachedBytecode> cachedBytecode, RefPtr<SourceProvider> provider)
@@ -418,6 +498,18 @@ public:
         return m_offset == s_invalidOffset;
     }
 
+    // Helper thread: the buffer, if it lies within the file the Predecoder walks.
+    template<typename T>
+    const T* predecodeBuffer(const Predecoder& predecoder, size_t count = 1) const
+    {
+        if (isEmpty() || !count)
+            return nullptr;
+        auto* result = std::bit_cast<const T*>(std::bit_cast<uintptr_t>(this) + m_offset);
+        if (std::bit_cast<uintptr_t>(result) % alignof(T) || !predecoder.contains(result, sizeof(T) * count))
+            return nullptr;
+        return result;
+    }
+
 protected:
     NODELETE const uint8_t* buffer() const
     {
@@ -513,7 +605,13 @@ public:
         }
 
         isNewAllocation = true;
-        Source* ptr = get()->decode(decoder, std::forward<Args>(args)...);
+        Source* ptr = nullptr;
+        if constexpr (std::is_base_of_v<CachedUniquedStringImplBase<UniquedStringImpl>, T> || std::is_base_of_v<CachedUniquedStringImplBase<StringImpl>, T>)
+            ptr = decoder.takePredecodedString(bufferOffset);
+        else if constexpr (std::is_same_v<T, CachedCompactTDZEnvironment>)
+            ptr = decoder.takePredecodedEnvironment(bufferOffset);
+        if (!ptr)
+            ptr = get()->decode(decoder, std::forward<Args>(args)...);
         decoder.cacheOffset(bufferOffset, ptr);
         return ptr;
     }
@@ -574,6 +672,8 @@ public:
         src = decode(decoder);
     }
 
+    const CachedPtr<T, Source>& cachedPtr() const LIFETIME_BOUND { return m_ptr; }
+
 private:
     CachedPtr<T, Source> m_ptr;
 };
@@ -596,6 +696,8 @@ public:
         if (decodedPtr)
             src.set(decoder.vm(), owner, decodedPtr);
     }
+
+    const CachedPtr<T, Source>& cachedPtr() const LIFETIME_BOUND { return m_ptr; }
 
 private:
     CachedPtr<T, Source> m_ptr;
@@ -643,6 +745,22 @@ public:
             ::JSC::decode(decoder, buffer[i], vector[i], args...);
     }
 
+    unsigned size() const { return m_size; }
+
+    // Helper thread: false if the elements do not lie within the file.
+    template<typename Functor>
+    bool predecodeEach(const Predecoder& predecoder, const Functor& functor) const
+    {
+        if (!m_size)
+            return true;
+        const T* buffer = this->template predecodeBuffer<T>(predecoder, m_size);
+        if (!buffer)
+            return false;
+        for (unsigned i = 0; i < m_size; ++i)
+            functor(buffer[i]);
+        return true;
+    }
+
 private:
     unsigned m_size;
 };
@@ -669,6 +787,8 @@ public:
         ::JSC::decode(decoder, m_second, pair.second);
     }
 
+    const First& first() const LIFETIME_BOUND { return m_first; }
+
 private:
     First m_first;
     Second m_second;
@@ -692,6 +812,8 @@ public:
         for (auto& pair : decodedEntries)
             map.set(WTF::move(pair.first), WTF::move(pair.second));
     }
+
+    const CachedVector<CachedPair<Key, Value>>& entries() const LIFETIME_BOUND { return m_entries; }
 
 private:
     CachedVector<CachedPair<Key, Value>> m_entries;
@@ -724,6 +846,8 @@ public:
         for (const auto& pair : decodedEntries)
             map.add(pair.first, pair.second);
     }
+
+    const CachedVector<CachedPair<Key, Value>>& entries() const LIFETIME_BOUND { return m_entries; }
 
 private:
     CachedVector<CachedPair<Key, Value>> m_entries;
@@ -810,6 +934,20 @@ public:
         return m_is8Bit ? create(span8()) : create(span16());
     }
 
+    // Helper thread: the atom decode() returns, with a reference, or null for what needs the VM (symbols).
+    UniquedStringImpl* predecode(const Predecoder& predecoder) const
+    {
+        if (m_isSymbol || !m_length || this->isEmpty())
+            return nullptr;
+        if (!predecoder.contains(this->buffer(), m_is8Bit ? m_length : static_cast<size_t>(m_length) * 2))
+            return nullptr;
+        if (m_is8Bit)
+            return AtomStringImpl::add(span8()).leakRef();
+        if (std::bit_cast<uintptr_t>(this->buffer()) % alignof(char16_t))
+            return nullptr;
+        return AtomStringImpl::add(span16()).leakRef();
+    }
+
     NODELETE std::span<const Latin1Character> span8() const LIFETIME_BOUND { return { this->template buffer<Latin1Character>(), m_length }; }
     NODELETE std::span<const char16_t> span16() const LIFETIME_BOUND { return { this->template buffer<char16_t>(), m_length }; }
 
@@ -843,6 +981,12 @@ public:
         dst = decode(decoder);
     }
 
+    void predecode(Predecoder& predecoder) const
+    {
+        if (auto* string = m_impl.cachedPtr().predecodeBuffer<CachedUniquedStringImpl>(predecoder))
+            predecoder.string(string);
+    }
+
 private:
     CachedRefPtr<CachedUniquedStringImpl> m_impl;
 };
@@ -867,6 +1011,8 @@ public:
     {
         ident = decode(decoder);
     }
+
+    void predecode(Predecoder& predecoder) const { m_string.predecode(predecoder); }
 
 private:
     CachedString m_string;
@@ -1006,6 +1152,8 @@ public:
             set.add(item);
     }
 
+    const CachedVector<T>& entries() const LIFETIME_BOUND { return m_entries; }
+
 private:
     CachedVector<T> m_entries;
 };
@@ -1038,6 +1186,16 @@ public:
         rareData->m_needsClassFieldInitializer = m_needsClassFieldInitializer;
         rareData->m_privateBrandRequirement = m_privateBrandRequirement;
         return rareData;
+    }
+
+    void predecode(Predecoder& predecoder) const
+    {
+        m_constantIdentifierSets.predecodeEach(predecoder, [&](const auto& set) {
+            set.entries().predecodeEach(predecoder, [&](const auto& entry) {
+                if (auto* string = entry.cachedPtr().template predecodeBuffer<CachedUniquedStringImpl>(predecoder))
+                    predecoder.string(string);
+            });
+        });
     }
 
 private:
@@ -1115,6 +1273,14 @@ public:
         }
     }
 
+    void predecode(Predecoder& predecoder) const
+    {
+        m_map.entries().predecodeEach(predecoder, [&](const auto& entry) {
+            if (auto* string = entry.first().cachedPtr().template predecodeBuffer<CachedUniquedStringImpl>(predecoder))
+                predecoder.string(string);
+        });
+    }
+
 private:
     bool m_isEverythingCaptured;
     bool m_hasAwaitUsingDeclaration;
@@ -1155,6 +1321,30 @@ public:
         return env;
     }
 
+    // Helper thread: what decode() returns, or null if a variable needs the VM.
+    CompactTDZEnvironment* predecode(Predecoder& predecoder) const
+    {
+        CompactTDZEnvironment::Compact compact;
+        compact.reserveInitialCapacity(m_variables.size());
+        bool failed = false;
+        bool inBounds = m_variables.predecodeEach(predecoder, [&](const auto& variable) {
+            auto* cachedString = variable.cachedPtr().template predecodeBuffer<CachedUniquedStringImpl>(predecoder);
+            UniquedStringImpl* string = cachedString ? predecoder.string(cachedString) : nullptr;
+            if (!string) {
+                failed = true;
+                return;
+            }
+            compact.append(PackedRefPtr<UniquedStringImpl> { string });
+        });
+        if (failed || !inBounds)
+            return nullptr;
+        CompactTDZEnvironment::sortCompact(compact);
+        CompactTDZEnvironment* env = new CompactTDZEnvironment;
+        env->m_variables = CompactTDZEnvironment::Variables(WTF::move(compact));
+        env->m_hash = m_hash;
+        return env;
+    }
+
 private:
     CachedVector<CachedRefPtr<CachedUniquedStringImpl, UniquedStringImpl, WTF::PackedPtrTraits<UniquedStringImpl>>> m_variables;
     unsigned m_hash;
@@ -1192,6 +1382,12 @@ public:
     void decode(Decoder& decoder, CompactTDZEnvironmentMap::Handle& handle) const
     {
         handle = decode(decoder);
+    }
+
+    void predecode(Predecoder& predecoder) const
+    {
+        if (auto* environment = m_environment.predecodeBuffer<CachedCompactTDZEnvironment>(predecoder); environment && predecoder.firstVisit(environment))
+            predecoder.environment(environment);
     }
 
 private:
@@ -1283,6 +1479,14 @@ public:
         return symbolTable;
     }
 
+    void predecode(Predecoder& predecoder) const
+    {
+        m_map.entries().predecodeEach(predecoder, [&](const auto& entry) {
+            if (auto* string = entry.first().cachedPtr().template predecodeBuffer<CachedUniquedStringImpl>(predecoder))
+                predecoder.string(string);
+        });
+    }
+
 private:
     CachedHashMap<CachedRefPtr<CachedUniquedStringImpl>, CachedSymbolTableEntry, IdentifierRepHash, HashTraits<RefPtr<UniquedStringImpl>>, SymbolTableIndexHashTraits> m_map;
     ScopeOffset m_maxScopeOffset;
@@ -1321,6 +1525,8 @@ public:
         return immutableButterfly;
     }
 
+    void predecode(Predecoder&) const;
+
 private:
     IndexingType m_indexingType;
     unsigned m_length;
@@ -1346,6 +1552,8 @@ public:
         return regExp;
     }
 
+    void predecode(Predecoder& predecoder) const { m_patternString.predecode(predecoder); }
+
 private:
     CachedString m_patternString;
     OptionSet<Yarr::Flags> m_flags;
@@ -1367,6 +1575,17 @@ public:
         m_rawStrings.decode(decoder, decodedRawStrings);
         m_cookedStrings.decode(decoder, decodedCookedStrings);
         return JSTemplateObjectDescriptor::create(decoder.vm(), TemplateObjectDescriptor::create(WTF::move(decodedRawStrings), WTF::move(decodedCookedStrings)), m_endOffset);
+    }
+
+    void predecode(Predecoder& predecoder) const
+    {
+        m_rawStrings.predecodeEach(predecoder, [&](const auto& string) {
+            string.predecode(predecoder);
+        });
+        m_cookedStrings.predecodeEach(predecoder, [&](const auto& optionalString) {
+            if (auto* string = optionalString.template predecodeBuffer<CachedString>(predecoder))
+                string->predecode(predecoder);
+        });
     }
 
 private:
@@ -1474,7 +1693,10 @@ public:
             v = this->buffer<CachedSymbolTable>()->decode(decoder);
             break;
         case EncodedType::String: {
-            StringImpl* impl = this->buffer<CachedUniquedStringImpl>()->decode(decoder);
+            auto* cachedString = this->buffer<CachedUniquedStringImpl>();
+            StringImpl* impl = decoder.takePredecodedString(decoder.offsetOf(cachedString));
+            if (!impl)
+                impl = cachedString->decode(decoder);
             v = jsString(decoder.vm(), adoptRef(*impl));
             break;
         }
@@ -1496,6 +1718,34 @@ public:
         value.set(decoder.vm(), owner, v);
     }
 
+    void predecode(Predecoder& predecoder) const
+    {
+        switch (m_type) {
+        case EncodedType::String:
+            if (auto* string = this->template predecodeBuffer<CachedUniquedStringImpl>(predecoder))
+                predecoder.string(string);
+            break;
+        case EncodedType::SymbolTable:
+            if (auto* symbolTable = this->template predecodeBuffer<CachedSymbolTable>(predecoder))
+                symbolTable->predecode(predecoder);
+            break;
+        case EncodedType::ImmutableButterfly:
+            if (auto* butterfly = this->template predecodeBuffer<CachedImmutableButterfly>(predecoder))
+                butterfly->predecode(predecoder);
+            break;
+        case EncodedType::RegExp:
+            if (auto* regExp = this->template predecodeBuffer<CachedRegExp>(predecoder))
+                regExp->predecode(predecoder);
+            break;
+        case EncodedType::TemplateObjectDescriptor:
+            if (auto* descriptor = this->template predecodeBuffer<CachedTemplateObjectDescriptor>(predecoder))
+                descriptor->predecode(predecoder);
+            break;
+        default:
+            break;
+        }
+    }
+
 private:
     enum class EncodedType : uint8_t {
         JSValue,
@@ -1509,6 +1759,16 @@ private:
 
     EncodedType m_type;
 };
+
+void CachedImmutableButterfly::predecode(Predecoder& predecoder) const
+{
+    if (hasDouble(m_indexingType))
+        return;
+    if (auto* values = m_cachedValues.predecodeBuffer<CachedJSValue>(predecoder, m_length)) {
+        for (unsigned i = 0; i < m_length; ++i)
+            values[i].predecode(predecoder);
+    }
+}
 
 class CachedInstructionStream : public CachedObject<JSInstructionStream> {
 public:
@@ -1816,6 +2076,13 @@ public:
         return new TDZEnvironmentLink(WTF::move(handle), WTF::move(parent));
     }
 
+    void predecode(Predecoder& predecoder) const
+    {
+        m_handle.predecode(predecoder);
+        if (auto* parent = m_parent.cachedPtr().predecodeBuffer<CachedTDZEnvironmentLink>(predecoder); parent && predecoder.firstVisit(parent))
+            parent->predecode(predecoder);
+    }
+
 private:
     CachedCompactTDZEnvironmentMapHandle m_handle;
     CachedRefPtr<CachedTDZEnvironmentLink> m_parent;
@@ -1855,6 +2122,8 @@ public:
         definition.kind = static_cast<UnlinkedFunctionExecutable::ClassElementDefinition::Kind>(m_kind);
     }
 
+    void predecode(Predecoder& predecoder) const { m_ident.predecode(predecoder); }
+
 private:
     CachedIdentifier m_ident;
     CachedJSTextPosition m_position;
@@ -1880,6 +2149,16 @@ public:
         m_classElementDefinitions.decode(decoder, rareData->m_classElementDefinitions);
         m_parentPrivateNameEnvironment.decode(decoder, rareData->m_parentPrivateNameEnvironment);
         return rareData;
+    }
+
+    void predecode(Predecoder& predecoder) const
+    {
+        m_generatorOrAsyncWrapperFunctionParameterNames.predecodeEach(predecoder, [&](const auto& name) {
+            name.predecode(predecoder);
+        });
+        m_classElementDefinitions.predecodeEach(predecoder, [&](const auto& definition) {
+            definition.predecode(predecoder);
+        });
     }
 
 private:
@@ -1927,6 +2206,8 @@ public:
     RefPtr<TDZEnvironmentLink> parentScopeTDZVariables(Decoder& decoder) const { return m_parentScopeTDZVariables.decode(decoder); }
 
     UnlinkedFunctionExecutable::RareData* rareData(Decoder& decoder) const { return m_rareData.decode(decoder); }
+
+    void predecode(Predecoder&) const;
 
     NODELETE const CachedWriteBarrier<CachedFunctionCodeBlock, UnlinkedFunctionCodeBlock>& unlinkedCodeBlockForCall() const { return m_unlinkedCodeBlockForCall; }
     NODELETE const CachedWriteBarrier<CachedFunctionCodeBlock, UnlinkedFunctionCodeBlock>& unlinkedCodeBlockForConstruct() const { return m_unlinkedCodeBlockForConstruct; }
@@ -1985,6 +2266,7 @@ class CachedCodeBlock : public CachedObject<CodeBlockType> {
 public:
     void encode(Encoder&, const UnlinkedCodeBlock&);
     void decode(Decoder&, UnlinkedCodeBlock&) const;
+    void predecode(Predecoder&) const;
 
     JSInstructionStream* instructions(Decoder& decoder) const { return m_instructions.decode(decoder); }
 
@@ -2120,6 +2402,13 @@ public:
         return codeBlock;
     }
 
+    void predecode(Predecoder& predecoder) const
+    {
+        m_varDeclarations.predecode(predecoder);
+        m_lexicalDeclarations.predecode(predecoder);
+        Base::predecode(predecoder);
+    }
+
 private:
     CachedVariableEnvironment m_varDeclarations;
     CachedVariableEnvironment m_lexicalDeclarations;
@@ -2144,6 +2433,12 @@ public:
         m_varDeclarations.decode(decoder, codeBlock->m_varDeclarations);
         codeBlock->m_moduleEnvironmentSymbolTableConstantRegisterOffset = m_moduleEnvironmentSymbolTableConstantRegisterOffset;
         return codeBlock;
+    }
+
+    void predecode(Predecoder& predecoder) const
+    {
+        m_varDeclarations.predecode(predecoder);
+        Base::predecode(predecoder);
     }
 
 private:
@@ -2198,6 +2493,19 @@ public:
 ALWAYS_INLINE UnlinkedFunctionCodeBlock::UnlinkedFunctionCodeBlock(Decoder& decoder, const CachedFunctionCodeBlock& cachedCodeBlock)
     : Base(decoder, decoder.vm().unlinkedFunctionCodeBlockStructure.get(), cachedCodeBlock)
 {
+}
+
+void CachedFunctionExecutable::predecode(Predecoder& predecoder) const
+{
+    m_ecmaName.predecode(predecoder);
+    if (auto* rareData = m_rareData.predecodeBuffer<CachedFunctionExecutableRareData>(predecoder))
+        rareData->predecode(predecoder);
+    if (auto* link = m_parentScopeTDZVariables.cachedPtr().predecodeBuffer<CachedTDZEnvironmentLink>(predecoder); link && predecoder.firstVisit(link))
+        link->predecode(predecoder);
+    if (auto* codeBlock = m_unlinkedCodeBlockForCall.cachedPtr().predecodeBuffer<CachedFunctionCodeBlock>(predecoder))
+        predecoder.enqueue(codeBlock);
+    if (auto* codeBlock = m_unlinkedCodeBlockForConstruct.cachedPtr().predecodeBuffer<CachedFunctionCodeBlock>(predecoder))
+        predecoder.enqueue(codeBlock);
 }
 
 template<typename T>
@@ -2284,6 +2592,29 @@ ALWAYS_INLINE UnlinkedCodeBlock::UnlinkedCodeBlock(Decoder& decoder, Structure* 
     , m_unaryArithProfiles(cachedCodeBlock.numUnaryArithProfiles())
 {
     m_llintExecuteCounter.setNewThreshold(thresholdForJIT(Options::thresholdForJITAfterWarmUp()));
+}
+
+template<typename CodeBlockType>
+void CachedCodeBlock<CodeBlockType>::predecode(Predecoder& predecoder) const
+{
+    // In the order decode() needs them: this code block's identifiers and constants, then the executables of the
+    // functions it declares, with their TDZ environments. Their code blocks are queued, to be walked after this one's
+    // batch is published.
+    if (auto* rareData = m_rareData.template predecodeBuffer<CachedCodeBlockRareData>(predecoder))
+        rareData->predecode(predecoder);
+    m_identifiers.predecodeEach(predecoder, [&](const auto& identifier) {
+        identifier.predecode(predecoder);
+    });
+    m_constantRegisters.predecodeEach(predecoder, [&](const auto& constant) {
+        constant.predecode(predecoder);
+    });
+    auto predecodeExecutable = [&](const auto& executable) {
+        if (auto* cachedExecutable = executable.cachedPtr().template predecodeBuffer<CachedFunctionExecutable>(predecoder); cachedExecutable && predecoder.firstVisit(cachedExecutable))
+            cachedExecutable->predecode(predecoder);
+    };
+    m_functionDecls.predecodeEach(predecoder, predecodeExecutable);
+    m_functionExprs.predecodeEach(predecoder, predecodeExecutable);
+    predecoder.flush();
 }
 
 template<typename CodeBlockType>
@@ -2508,6 +2839,7 @@ class GenericCacheEntry {
 public:
     bool decode(Decoder&, std::pair<SourceCodeKey, UnlinkedCodeBlock*>&) const;
     bool isStillValid(Decoder&, const SourceCodeKey&, CachedCodeBlockTag) const;
+    void predecode(Predecoder&) const;
 
 protected:
     GenericCacheEntry(Encoder& encoder, CachedCodeBlockTag tag)
@@ -2569,6 +2901,12 @@ private:
         return true;
     }
 
+    void predecode(Predecoder& predecoder) const
+    {
+        if (auto* codeBlock = m_codeBlock.template predecodeBuffer<CachedCodeBlockType<UnlinkedCodeBlockType>>(predecoder))
+            codeBlock->predecode(predecoder);
+    }
+
     CachedSourceCodeKey m_key;
     CachedPtr<CachedCodeBlockType<UnlinkedCodeBlockType>> m_codeBlock;
 };
@@ -2592,6 +2930,22 @@ bool GenericCacheEntry::decode(Decoder& decoder, std::pair<SourceCodeKey, Unlink
     }
     RELEASE_ASSERT_NOT_REACHED();
     return false;
+}
+
+void GenericCacheEntry::predecode(Predecoder& predecoder) const
+{
+    if (m_cacheVersion != computeJSCBytecodeCacheVersion())
+        return;
+    switch (m_tag) {
+    case CachedCodeBlockTag::CachedProgramCodeBlockTag:
+        std::bit_cast<const CacheEntry<UnlinkedProgramCodeBlock>*>(this)->predecode(predecoder);
+        return;
+    case CachedCodeBlockTag::CachedModuleCodeBlockTag:
+        std::bit_cast<const CacheEntry<UnlinkedModuleProgramCodeBlock>*>(this)->predecode(predecoder);
+        return;
+    case CachedCodeBlockTag::CachedEvalCodeBlockTag:
+        return;
+    }
 }
 
 bool GenericCacheEntry::isStillValid(Decoder& decoder, const SourceCodeKey& key, CachedCodeBlockTag tag) const
@@ -2649,15 +3003,52 @@ RefPtr<CachedBytecode> encodeFunctionCodeBlock(VM& vm, const UnlinkedFunctionCod
     return encoder.release(error);
 }
 
+namespace PredecodeStatistics {
+static std::atomic<unsigned> filesStarted;
+static std::atomic<unsigned> stringsPublished;
+static std::atomic<unsigned> environmentsPublished;
+static std::atomic<unsigned> stringsTaken;
+static std::atomic<unsigned> environmentsTaken;
+static std::atomic<unsigned> stringMisses;
+static std::atomic<unsigned> environmentMisses;
+static std::atomic<uint64_t> helperMicroseconds;
+static uint64_t mainThreadCodeBlockNanoseconds;
+static uint64_t mainThreadFunctionCodeBlockNanoseconds;
+static unsigned functionCodeBlocksDecoded;
+
+static void report();
+
+static void registerReport()
+{
+    static std::once_flag onceFlag;
+    std::call_once(onceFlag, [] {
+        atexit(report);
+    });
+}
+
+static void report()
+{
+    dataLogLn("OffThreadBytecodeDecode: main thread decodeCodeBlock ", mainThreadCodeBlockNanoseconds / 1e6, " ms, decodeFunctionCodeBlock ", mainThreadFunctionCodeBlockNanoseconds / 1e6, " ms (", functionCodeBlocksDecoded, " code blocks)");
+    dataLogLn("OffThreadBytecodeDecode: ", filesStarted.load(), " files, helper ", helperMicroseconds.load() / 1000.0, " ms; strings published ", stringsPublished.load(), " taken ", stringsTaken.load(), " decoded on the main thread ", stringMisses.load(), "; environments published ", environmentsPublished.load(), " taken ", environmentsTaken.load(), " decoded on the main thread ", environmentMisses.load());
+}
+
+} // namespace PredecodeStatistics
+
 UnlinkedCodeBlock* decodeCodeBlockImpl(VM& vm, const SourceCodeKey& key, Ref<CachedBytecode> cachedBytecode)
 {
     MonotonicTime before;
     size_t cachedBytecodeSize = cachedBytecode->size();
-    if (Options::reportBytecodeCacheDecodeTimes()) [[unlikely]]
+    if (Options::reportBytecodeCacheDecodeTimes() || Options::reportOffThreadBytecodeDecode()) [[unlikely]]
         before = MonotonicTime::now();
 
     auto* cachedEntry = std::bit_cast<const GenericCacheEntry*>(cachedBytecode->span().data());
+    RefPtr<BytecodePredecodeState> predecodeState;
+    if (Options::useOffThreadBytecodeDecode()) {
+        cachedBytecode->startPredecode();
+        predecodeState = cachedBytecode->predecodeState();
+    }
     Ref decoder = Decoder::create(vm, WTF::move(cachedBytecode), &key.source().provider());
+    decoder->setPredecodeState(WTF::move(predecodeState));
     std::pair<SourceCodeKey, UnlinkedCodeBlock*> entry;
     {
         DeferGC deferGC(vm);
@@ -2670,6 +3061,10 @@ UnlinkedCodeBlock* decodeCodeBlockImpl(VM& vm, const SourceCodeKey& key, Ref<Cac
     if (Options::reportBytecodeCacheDecodeTimes()) [[unlikely]] {
         MonotonicTime after = MonotonicTime::now();
         dataLogLn("BytecodeCache: decoded ", key.source().provider().sourceURL(), " (", cachedBytecodeSize, " bytes) in ", (after - before).milliseconds(), " ms.");
+    }
+    if (Options::reportOffThreadBytecodeDecode()) [[unlikely]] {
+        PredecodeStatistics::registerReport();
+        PredecodeStatistics::mainThreadCodeBlockNanoseconds += static_cast<uint64_t>((MonotonicTime::now() - before).nanoseconds());
     }
 
     return entry.second;
@@ -2689,7 +3084,240 @@ void decodeFunctionCodeBlock(Decoder& decoder, int32_t cachedFunctionCodeBlockOf
 {
     ASSERT(decoder.vm().heap.isDeferred());
     auto* cachedCodeBlock = static_cast<const CachedWriteBarrier<CachedFunctionCodeBlock, UnlinkedFunctionCodeBlock>*>(decoder.ptrForOffsetFromBase(cachedFunctionCodeBlockOffset));
+    if (Options::reportOffThreadBytecodeDecode()) [[unlikely]] {
+        PredecodeStatistics::registerReport();
+        MonotonicTime before = MonotonicTime::now();
+        cachedCodeBlock->decode(decoder, codeBlock, owner);
+        PredecodeStatistics::mainThreadFunctionCodeBlockNanoseconds += static_cast<uint64_t>((MonotonicTime::now() - before).nanoseconds());
+        ++PredecodeStatistics::functionCodeBlocksDecoded;
+        return;
+    }
     cachedCodeBlock->decode(decoder, codeBlock, owner);
+}
+
+template<typename T>
+UniquedStringImpl* Predecoder::string(const CachedUniquedStringImplBase<T>* cachedString)
+{
+    ptrdiff_t offset = offsetOf(cachedString);
+    if (offset <= 0)
+        return nullptr;
+    auto addResult = m_strings.add(offset, nullptr);
+    if (!addResult.isNewEntry)
+        return addResult.iterator->value;
+    UniquedStringImpl* string = cachedString->predecode(*this);
+    addResult.iterator->value = string;
+    if (string)
+        m_pendingStrings.append({ offset, string });
+    return string;
+}
+
+void Predecoder::environment(const CachedCompactTDZEnvironment* cachedEnvironment)
+{
+    if (auto* environment = cachedEnvironment->predecode(*this))
+        m_pendingEnvironments.append({ offsetOf(cachedEnvironment), environment });
+}
+
+void Predecoder::enqueue(const CachedFunctionCodeBlock* codeBlock)
+{
+    if (firstVisit(codeBlock))
+        m_worklist.append(codeBlock);
+}
+
+WTF_MAKE_TZONE_ALLOCATED_IMPL(Predecoder);
+
+void Predecoder::runTopLevel()
+{
+    auto* entry = std::bit_cast<const GenericCacheEntry*>(m_data.data());
+    if (!contains(entry, std::max(sizeof(CacheEntry<UnlinkedProgramCodeBlock>), sizeof(CacheEntry<UnlinkedModuleProgramCodeBlock>))))
+        return;
+    entry->predecode(*this);
+    flush();
+}
+
+void Predecoder::runFunctions()
+{
+    // Breadth first: a module's outer functions run before the functions they declare.
+    while (!m_worklist.isEmpty() && !isCancelled())
+        m_worklist.takeFirst()->predecode(*this);
+    flush();
+}
+
+static Lock predecodeQueueLock;
+static Condition predecodeQueueCondition;
+static unsigned predecodeThreadCount WTF_GUARDED_BY_LOCK(predecodeQueueLock) { 0 };
+
+static Deque<Ref<BytecodePredecodeState>>& predecodeQueue() WTF_REQUIRES_LOCK(predecodeQueueLock)
+{
+    static NeverDestroyed<Deque<Ref<BytecodePredecodeState>>> queue;
+    return queue.get();
+}
+
+WTF_MAKE_TZONE_ALLOCATED_IMPL(BytecodePredecodeState);
+
+BytecodePredecodeState::BytecodePredecodeState(std::span<const uint8_t> data)
+    : m_data(data)
+{
+}
+
+BytecodePredecodeState::~BytecodePredecodeState()
+{
+    Locker locker { m_lock };
+    m_predecoder = nullptr;
+    clear();
+}
+
+Ref<BytecodePredecodeState> BytecodePredecodeState::start(std::span<const uint8_t> data)
+{
+    Ref state = adoptRef(*new BytecodePredecodeState(data));
+    if (Options::reportOffThreadBytecodeDecode()) [[unlikely]] {
+        PredecodeStatistics::registerReport();
+        ++PredecodeStatistics::filesStarted;
+    }
+    Locker locker { predecodeQueueLock };
+    predecodeQueue().append(state.copyRef());
+    unsigned threads = std::max(1u, Options::offThreadBytecodeDecodeThreads());
+    while (predecodeThreadCount < threads) {
+        ++predecodeThreadCount;
+        Thread::create("JSC Bytecode Predecode"_s, [] {
+            while (true) {
+                RefPtr<BytecodePredecodeState> state;
+                {
+                    Locker locker { predecodeQueueLock };
+                    while (predecodeQueue().isEmpty())
+                        predecodeQueueCondition.wait(predecodeQueueLock);
+                    state = predecodeQueue().takeFirst();
+                }
+                state->run();
+            }
+        })->detach();
+    }
+    predecodeQueueCondition.notifyOne();
+    return state;
+}
+
+void BytecodePredecodeState::run()
+{
+    {
+        Locker locker { m_lock };
+        if (isCancelled()) {
+            m_finished.store(true, std::memory_order_release);
+            return;
+        }
+        m_running = true;
+    }
+    MonotonicTime before = MonotonicTime::now();
+    // In two stages: the top-level code block, which the main thread decodes when it links the module graph, then,
+    // after the top-level code blocks of the files started since, the function code blocks it decodes as it runs.
+    bool topLevel = !m_predecoder;
+    if (topLevel) {
+        m_predecoder = makeUnique<Predecoder>(*this);
+        m_predecoder->runTopLevel();
+    } else {
+        m_predecoder->runFunctions();
+        m_predecoder = nullptr;
+    }
+    Seconds helperTime = MonotonicTime::now() - before;
+    if (Options::reportOffThreadBytecodeDecode()) [[unlikely]]
+        PredecodeStatistics::helperMicroseconds += static_cast<uint64_t>(helperTime.microseconds());
+    {
+        Locker locker { m_lock };
+        m_running = false;
+        if (!topLevel || isCancelled()) {
+            m_predecoder = nullptr;
+            m_finished.store(true, std::memory_order_release);
+        }
+        m_condition.notifyAll();
+    }
+    if (topLevel && !isCancelled()) {
+        Locker locker { predecodeQueueLock };
+        predecodeQueue().append(Ref { *this });
+        predecodeQueueCondition.notifyOne();
+    }
+}
+
+void BytecodePredecodeState::cancelAndWait()
+{
+    m_cancelled.store(true, std::memory_order_relaxed);
+    Locker locker { m_lock };
+    while (m_running)
+        m_condition.wait(m_lock);
+    m_predecoder = nullptr;
+    clear();
+}
+
+void BytecodePredecodeState::clear()
+{
+    for (auto* string : m_strings.values()) {
+        if (string)
+            string->deref();
+    }
+    m_strings.clear();
+    for (auto* environment : m_environments.values())
+        delete environment;
+    m_environments.clear();
+}
+
+void BytecodePredecodeState::publish(Vector<std::pair<ptrdiff_t, UniquedStringImpl*>>& strings, Vector<std::pair<ptrdiff_t, CompactTDZEnvironment*>>& environments)
+{
+    if (strings.isEmpty() && environments.isEmpty())
+        return;
+    if (Options::reportOffThreadBytecodeDecode()) [[unlikely]] {
+        PredecodeStatistics::stringsPublished += strings.size();
+        PredecodeStatistics::environmentsPublished += environments.size();
+    }
+    Locker locker { m_lock };
+    for (auto& [offset, string] : strings) {
+        if (!m_strings.add(offset, string).isNewEntry)
+            string->deref();
+    }
+    for (auto& [offset, environment] : environments) {
+        if (!m_environments.add(offset, environment).isNewEntry)
+            delete environment;
+    }
+    strings.shrink(0);
+    environments.shrink(0);
+}
+
+// The main thread, which alone takes, takes without the lock once the helper is done.
+template<typename Map>
+static auto takePredecoded(Map& map, ptrdiff_t offset)
+{
+    auto it = map.find(offset);
+    if (it == map.end())
+        return static_cast<typename Map::MappedType>(nullptr);
+    return std::exchange(it->value, nullptr);
+}
+
+UniquedStringImpl* BytecodePredecodeState::takeString(ptrdiff_t offset)
+{
+    if (!Options::offThreadBytecodeDecodeTake()) [[unlikely]]
+        return nullptr;
+    UniquedStringImpl* string = nullptr;
+    if (m_finished.load(std::memory_order_acquire))
+        string = takePredecoded(m_strings, offset);
+    else {
+        Locker locker { m_lock };
+        string = takePredecoded(m_strings, offset);
+    }
+    if (Options::reportOffThreadBytecodeDecode()) [[unlikely]]
+        ++(string ? PredecodeStatistics::stringsTaken : PredecodeStatistics::stringMisses);
+    return string;
+}
+
+CompactTDZEnvironment* BytecodePredecodeState::takeEnvironment(ptrdiff_t offset)
+{
+    if (!Options::offThreadBytecodeDecodeTake()) [[unlikely]]
+        return nullptr;
+    CompactTDZEnvironment* environment = nullptr;
+    if (m_finished.load(std::memory_order_acquire))
+        environment = takePredecoded(m_environments, offset);
+    else {
+        Locker locker { m_lock };
+        environment = takePredecoded(m_environments, offset);
+    }
+    if (Options::reportOffThreadBytecodeDecode()) [[unlikely]]
+        ++(environment ? PredecodeStatistics::environmentsTaken : PredecodeStatistics::environmentMisses);
+    return environment;
 }
 
 } // namespace JSC

@@ -35,9 +35,12 @@ namespace WTF {
 // characters as a static atom before the static one is in the table.
 AtomStringTable::AtomStringTable()
 {
-    m_table.reserveInitialCapacity(AtomStrings::count);
-    for (auto& atom : AtomStrings::data.atoms)
-        m_table.addAssumingAbsent(StringEntry { &static_cast<StringImpl&>(*atom.m_pointer) });
+    for (auto& table : m_tables)
+        table.reserveInitialCapacity(2 * AtomStrings::count / shardCount);
+    for (auto& atom : AtomStrings::data.atoms) {
+        auto& string = static_cast<StringImpl&>(*atom.m_pointer);
+        m_tables[shardIndex(string.hash())].addAssumingAbsent(StringEntry { &string });
+    }
 }
 
 } // namespace WTF

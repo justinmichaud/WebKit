@@ -55,7 +55,14 @@ public:
         return adoptRef(*new CachedBytecode(CachePayload::makeMallocPayload(WTF::move(data)), WTF::move(leafExecutables)));
     }
 
+    JS_EXPORT_PRIVATE ~CachedBytecode();
+
     LeafExecutableMap& leafExecutables() LIFETIME_BOUND { return m_leafExecutables; }
+
+    // Prototype (useOffThreadBytecodeDecode): start decoding the strings and TDZ environments of this file on a
+    // helper thread, for the Decoder of its code blocks to pick up.
+    JS_EXPORT_PRIVATE void startPredecode();
+    BytecodePredecodeState* predecodeState() const { return m_predecodeState.get(); }
 
     JS_EXPORT_PRIVATE void addGlobalUpdate(Ref<CachedBytecode>);
     JS_EXPORT_PRIVATE void addFunctionUpdate(const UnlinkedFunctionExecutable*, CodeSpecializationKind, Ref<CachedBytecode>);
@@ -82,6 +89,7 @@ private:
     CachePayload m_payload;
     LeafExecutableMap m_leafExecutables;
     Vector<CacheUpdate> m_updates;
+    RefPtr<BytecodePredecodeState> m_predecodeState;
 };
 
 
