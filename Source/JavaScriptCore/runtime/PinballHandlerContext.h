@@ -40,13 +40,18 @@ class JSCallee;
 class JSFunctionWithFields;
 class JSGlobalObject;
 
-// Allocated on the stack by assembly entry points of fulfill and reject handlers of a suspension promise.
-// Holds all state shared by assembly and C++ code implementing the fulfillment or rejection.
+// Allocated on the stack by assembly entry points of fulfill and reject handlers of a suspension promise,
+// and of WebAssembly.promising() wrappers. Holds all state shared by assembly and C++ code implementing
+// the fulfillment, rejection or call. Each of these runs Wasm code from a sentinel frame right below
+// this context.
 
 struct PinballHandlerContext final {
     WTF_FORBID_HEAP_ALLOCATION_ALLOWING_PLACEMENT_NEW;
 public:
+    // For a pinball handler.
     PinballHandlerContext(JSGlobalObject*, CallFrame*);
+    // For a WebAssembly.promising() wrapper; frameByteSize is the size of the wrapped function's call frame.
+    PinballHandlerContext(JSGlobalObject*, CallFrame*, JSPromise* resultPromise, size_t frameByteSize);
 
     static constexpr size_t NumberOfWasmArgumentRegisters = GPRInfo::numberOfArgumentRegisters + FPRInfo::numberOfArgumentRegisters;
 
@@ -56,17 +61,21 @@ public:
 #endif
     JSGlobalObject* globalObject;
     VM* vm;
+    // The pinball handler or the promising wrapper.
     JSFunctionWithFields* handler;
+    // Null for a promising wrapper.
     PinballCompletion* pinball;
+    // The number of bytes to allocate below the sentinel's VMEntryRecord: the slice to implant, or
+    // the call frame of the function wrapped by a promising wrapper.
     size_t sliceByteSize;
     JSPIContext jspiContext;
     // Callee saves to restore before entering the evacuated code (points into the PinballCompletion held by the handler).
+    // Null for a promising wrapper.
     CPURegister* evacuatedCalleeSaves;
     // Callee saves captured on entry into the handler.
     CPURegister handlerCalleeSaves[NUMBER_OF_CALLEE_SAVES_REGISTERS];
-    // A spill buffer for Wasm argument registers to carry their state between slices.
-    // The first element is also used to store the argument to pass into the top WasmToJS frame
-    // and the return value returned by the bottom JSToWasm frame.
+    // A spill buffer for Wasm argument registers. The first element is used to store the argument
+    // to pass into the WasmToJS frame and the return value returned by the JSToWasm frame.
     CPURegister arguments[NumberOfWasmArgumentRegisters];
     // The following fields are only used for handling rejections.
     JSCallee* zombieFrameCallee;

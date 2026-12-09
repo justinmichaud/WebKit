@@ -55,8 +55,8 @@ class VM;
 // evacuated frames.
 //
 // The 'completion' field is set by the suspending function if suspension actually occurs.
-// It points to the PinballCompletion object that owns the evacuated stack slices and will
-// orchestrate their replay when the suspension promise resolves.
+// It points to the PinballCompletion object that owns the evacuated stack slice and will
+// orchestrate its replay when the suspension promise resolves.
 struct JSPIContext {
     WTF_FORBID_HEAP_ALLOCATION_ALLOWING_PLACEMENT_NEW;
     WTF_MAKE_NONCOPYABLE(JSPIContext);

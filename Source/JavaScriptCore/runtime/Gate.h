@@ -72,6 +72,7 @@ namespace JSC {
     v(relocateJITReturnPC, NoPtrTag) \
     v(exitImplantedSliceGate, NoPtrTag) \
     v(getSentinelFrameReturnPCGate, NoPtrTag) \
+    v(jspiPromisingCall, JSEntryPtrTag) \
     v(wasmRestoreFrame, NoPtrTag) \
     v(crossInstanceRestoreFrameOriginalReturnPCRetag, NoPtrTag) \
     v(crossInstanceRestoreFrameReturnAddressToRestoreFrameGate, NoPtrTag) \

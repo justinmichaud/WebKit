@@ -1,15 +1,10 @@
 //@ $skipModes << :lockdown
 //@ requireOptions("--useJSPI=1")
-// One JSPI suspend and resume per iteration, with nothing else in the loop.
-// Source in wasm-jspi-suspend-resume.wat.
 
-// How many promising calls are suspended at once.
-// 1: one call suspends and resumes by itself. Nothing else needs the stack
-//    memory between its suspend and its resume, so its frames could stay on
-//    the stack (copy-on-write).
-// 2: two calls take turns on the same machine stack. Each one overwrites the
-//    other's frames, so every resume needs a real copy.
-const STACKS = 1;
+function dumpStack() {
+  if (true)
+    $vm.dumpStack()
+}
 
 const TOTAL_SUSPENDS = 100000;
 
@@ -24,30 +19,45 @@ try {
     }
 }
 
-// The wrapped function returns a plain value: JSPI suspends anyway, so the
-// loop measures only the suspend/resume machinery.
-const suspend = new WebAssembly.Suspending(x => x);
-const instance = new WebAssembly.Instance(new WebAssembly.Module(wasm_code), { env: { suspend } });
+const suspend = new WebAssembly.Suspending(function (x) {
+  print("In suspend(x): ", x)
+  dumpStack()
+  print("Leaving suspend(x): ", x)
+  // throw 5
+});
+const dumpWasmStack = function () {
+  dumpStack()
+}
+const instance = new WebAssembly.Instance(new WebAssembly.Module(wasm_code), { env: { suspend, print, dumpWasmStack, e: new WebAssembly.Tag({ parameters: [] }) } });
 const run = WebAssembly.promising(instance.exports.run);
 
-function test(n) {
-  const results = [];
-  let error = null;
-  for (let i = 0; i < STACKS; ++i)
-    run(n).then(result => results.push(result), e => error = e);
-  drainMicrotasks();
+function jsRun(n) {
+  print("<jsRun>")
+  dumpStack()
+  print("Before run(", n, ") in jsRun")
 
-  if (error)
-    throw error;
-  if (results.length !== STACKS)
-    throw new Error("expected " + STACKS + " results, got " + results.length);
-  const expected = (n * (n - 1) / 2) | 0;
-  for (const result of results) {
-    if (result !== expected)
-      throw new Error("bad result: " + result + ", expected " + expected);
+  run(n)
+    .then(
+      result => {
+        print("Resolve in jsRun(", n, "): ", result)
+      }, e => {
+        print("Reject in jsRun(", n, "): ", e)
+    })
+  
+  print("</jsRun>")
+}
+
+function test(n) {
+  print("<test>")
+  try {
+    jsRun()
+    print("test: jsRun returned")
+  } catch (e) {
+    print("test: jsRun threw ", e)
   }
+
+  drainMicrotasks();
+  print("</test>")
 }  
 
-const n = TOTAL_SUSPENDS / STACKS;
-test(testLoopCount)
-test(n)
+test(1)

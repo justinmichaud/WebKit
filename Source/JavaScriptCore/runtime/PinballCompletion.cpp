@@ -50,18 +50,18 @@ Structure* PinballCompletion::createStructure(VM& vm, JSGlobalObject* globalObje
     return Structure::create(vm, globalObject, proto, TypeInfo(ObjectType, StructureFlags), info());
 }
 
-PinballCompletion* PinballCompletion::create(VM& vm, Vector<std::unique_ptr<EvacuatedStackSlice>>&& slices, CPURegister* calleeSaves, JSPromise* resultPromise)
+PinballCompletion* PinballCompletion::create(VM& vm, std::unique_ptr<EvacuatedStackSlice>&& slice, CPURegister* calleeSaves, JSPromise* resultPromise)
 {
     Structure* structure = vm.pinballCompletionStructure.get();
-    auto* instance = new (NotNull, allocateCell<PinballCompletion>(vm)) PinballCompletion(vm, structure, WTF::move(slices), calleeSaves, resultPromise);
+    auto* instance = new (NotNull, allocateCell<PinballCompletion>(vm)) PinballCompletion(vm, structure, WTF::move(slice), calleeSaves, resultPromise);
     instance->finishCreation(vm);
     return instance;
 }
 
 
-PinballCompletion::PinballCompletion(VM& vm, Structure* structure, Vector<std::unique_ptr<EvacuatedStackSlice>>&& slices, CPURegister* calleeSaves, JSPromise* resultPromise)
+PinballCompletion::PinballCompletion(VM& vm, Structure* structure, std::unique_ptr<EvacuatedStackSlice>&& slice, CPURegister* calleeSaves, JSPromise* resultPromise)
     : Base(vm, structure)
-    , m_slices(WTF::move(slices))
+    , m_slice(WTF::move(slice))
     , m_resultPromise(resultPromise, WriteBarrierEarlyInit)
 {
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -76,18 +76,12 @@ void PinballCompletion::destroy(JSCell* cell)
     thisObject->~PinballCompletion();
 }
 
-void PinballCompletion::assimilate(PinballCompletion* other)
-{
-    other->m_slices.appendVector(WTF::move(m_slices));
-    m_slices = WTF::move(other->m_slices);
-}
-
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 void PinballCompletion::gatherConservativeRoots(ConservativeRoots& roots)
 {
-    for (auto& slice : m_slices) {
-        std::span<Register> slots = slice->slots();
+    if (m_slice) {
+        std::span<Register> slots = m_slice->slots();
         roots.add(slots.data(), slots.data() + slots.size());
     }
     roots.add(m_calleeSaves, m_calleeSaves + NUMBER_OF_CALLEE_SAVES_REGISTERS);
@@ -146,7 +140,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 extern "C" void SYSV_ABI pinballHandlerInitContextForFulfill(JSGlobalObject*, CallFrame*, PinballHandlerContext*) REFERENCED_FROM_ASM WTF_INTERNAL;
 extern "C" void SYSV_ABI pinballHandlerInitContextForReject(JSGlobalObject*, CallFrame*, PinballHandlerContext*) REFERENCED_FROM_ASM WTF_INTERNAL;
 extern "C" void SYSV_ABI pinballHandlerImplantSlice(PinballHandlerContext*, Register*, CallFrame*, CallerFrameAndPC*) REFERENCED_FROM_ASM WTF_INTERNAL;
-extern "C" UCPURegister SYSV_ABI pinballHandlerFulfillFunctionContinue(PinballHandlerContext*) REFERENCED_FROM_ASM WTF_INTERNAL;
+extern "C" void SYSV_ABI pinballHandlerFinishFulfill(PinballHandlerContext*) REFERENCED_FROM_ASM WTF_INTERNAL;
 extern "C" void SYSV_ABI pinballHandlerFinishReject(PinballHandlerContext*) REFERENCED_FROM_ASM WTF_INTERNAL;
 extern "C" void SYSV_ABI pinballHandlerRejectWithStackOverflow(PinballHandlerContext*) REFERENCED_FROM_ASM WTF_INTERNAL;
 
@@ -161,7 +155,7 @@ void pinballHandlerInitContextForReject(JSGlobalObject* globalObject, CallFrame*
 {
     ASSERT(callFrame->argumentCount() == 1);
     new (context) PinballHandlerContext(globalObject, callFrame);
-    ASSERT(context->pinball->slices().size() == 1); // exceptions are only supported with slab slicing, expecting 1 slice
+    ASSERT(context->pinball->hasSlice());
     JSValue reason = callFrame->argument(0);
 
     context->zombieFrameCallee = globalObject->zombieFrameCallee();
@@ -172,20 +166,17 @@ void pinballHandlerImplantSlice(PinballHandlerContext* context, Register *base, 
 {
     ASSERT(context->magic == PinballHandlerContext::expectedMagic);
 
-    auto slice = context->pinball->takeTopSlice();
+    auto slice = context->pinball->takeSlice();
     CallFrame* bottommostImplantedFrame = slice->implant(base, sentinelFrame);
     returnFrame->callerFrame = bottommostImplantedFrame;
-    auto* originalDiscriminator = saltedDiscriminator(reinterpret_cast<const void*>(slice.get()));
+    auto* originalDiscriminator = slice->entryPCDiscriminator();
     auto* newDiscriminator = reinterpret_cast<const void*>(returnFrame + 1);
     returnFrame->returnPC = relocateReturnPC(const_cast<void*>(slice->entryPC()), originalDiscriminator, newDiscriminator);
 }
 
-// After the execution of a slice returns, determine how to proceed.
-// The return value is essentially a 'bool', but making it a UCPURegister allows for uniform treatment
-// in offlineasm. Otherwise we'd need a special case for x86 where a bool is returned as an 8-bit AL register.
-// True return indicates that the assembly driver should install and execute the next slice,
-// false means execution completed, the result promise has been resolved, and the driver should exit.
-UCPURegister pinballHandlerFulfillFunctionContinue(PinballHandlerContext* context)
+// After the execution of the slice returns, resolve the result promise, unless the execution
+// was suspended again.
+void pinballHandlerFinishFulfill(PinballHandlerContext* context)
 {
     ASSERT(context->magic == PinballHandlerContext::expectedMagic);
 
@@ -193,20 +184,14 @@ UCPURegister pinballHandlerFulfillFunctionContinue(PinballHandlerContext* contex
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     JSPIContext& jspiContext = context->jspiContext;
     PinballCompletion* pinball = context->pinball;
+    ASSERT(!pinball->hasSlice());
 
     if (jspiContext.completion) {
-        // Computation was suspended again; the remainder of this completion should be added to the new one.
-        jspiContext.completion->assimilate(pinball);
+        // Computation was suspended again; the new completion holds the whole remaining stack.
         jspiContext.deactivate(vm);
         context->arguments[0] = JSValue::encode(jsUndefined());
         context->~PinballHandlerContext(); // context is in asm caller frame data, we destruct it from here
-        return 0;
-    }
-
-    if (pinball->hasSlices()) {
-        RELEASE_ASSERT(!scope.exception()); // multi-slice completion is not yet prepared to handle exceptions; we should never encounter one at this point
-        context->sliceByteSize = pinball->topSlice()->size() * sizeof(Register);
-        return 1;
+        return;
     }
 
     jspiContext.deactivate(vm);
@@ -222,7 +207,6 @@ UCPURegister pinballHandlerFulfillFunctionContinue(PinballHandlerContext* contex
 
     context->arguments[0] = JSValue::encode(jsNull());
     context->~PinballHandlerContext();
-    return 0;
 }
 
 void pinballHandlerFinishReject(PinballHandlerContext* context)
@@ -233,12 +217,11 @@ void pinballHandlerFinishReject(PinballHandlerContext* context)
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     JSPIContext& jspiContext = context->jspiContext;
     PinballCompletion* pinball = context->pinball;
-    ASSERT(!pinball->hasSlices());
+    ASSERT(!pinball->hasSlice());
 
     if (jspiContext.completion) {
         // The exception was apparently caught, execution proceeded, and was resuspended again.
-
-        jspiContext.completion->assimilate(pinball);
+        // The new completion holds the whole remaining stack.
         jspiContext.deactivate(vm);
         context->arguments[0] = JSValue::encode(jsUndefined());
         context->~PinballHandlerContext(); // context is in asm caller frame data, we destruct it from here

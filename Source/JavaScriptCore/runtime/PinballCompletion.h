@@ -37,11 +37,10 @@ namespace JSC {
 
 class ConservativeRoots;
 
-// Orchestrates incremental slice-by-slice return for JSPI to pass the result of a
-// resolved promise through a series of synchronous code frames, with the value produced
-// by that code ultimately used to resolve another promise. "Pinball" because instead of
-// returning straight down all captured Wasm frame, we may do so in a series of bumps
-// as we execute evacuated slices one after another.
+// Holds a Wasm stack evacuated by JSPI suspension, to pass the result of a resolved promise
+// back into those frames, with the value they produce ultimately used to resolve another
+// promise. "Pinball" because the result bounces from the promise handler into the implanted
+// frames and back out again.
 
 class PinballCompletion final : public JSNonFinalObject {
 public:
@@ -58,28 +57,28 @@ public:
     static void destroy(JSCell*);
 
     static Structure* createStructure(VM&, JSGlobalObject*, JSValue proto);
-    static PinballCompletion* create(VM&, Vector<std::unique_ptr<EvacuatedStackSlice>>&&, CPURegister* calleeSaves, JSPromise* resultPromise);
+    static PinballCompletion* create(VM&, std::unique_ptr<EvacuatedStackSlice>&&, CPURegister* calleeSaves, JSPromise* resultPromise);
 
     JSPromise* resultPromise() LIFETIME_BOUND { return m_resultPromise.get(); }
 
-    Vector<std::unique_ptr<EvacuatedStackSlice>>& slices() LIFETIME_BOUND { return m_slices; }
-    std::unique_ptr<EvacuatedStackSlice> takeTopSlice() { return m_slices.takeLast(); }
-    EvacuatedStackSlice* topSlice() { return m_slices.last().get(); }
-    bool hasSlices() const { return !m_slices.isEmpty(); }
+    // The evacuated stack. A completion is resumed once, and the handler doing that takes the
+    // slice to implant it, so this is null from then on.
+    EvacuatedStackSlice* slice() { return m_slice.get(); }
+    std::unique_ptr<EvacuatedStackSlice> takeSlice() { return WTF::move(m_slice); }
+    bool hasSlice() const { return !!m_slice; }
 
     CPURegister* calleeSaves() { return m_calleeSaves; }
 
-    void assimilate(PinballCompletion*);
     void gatherConservativeRoots(ConservativeRoots&) WTF_REQUIRES_SHARED_CAPABILITY(markerWithWorldStoppedRole);
 
     DECLARE_INFO;
     DECLARE_VISIT_CHILDREN;
 
 private:
-    PinballCompletion(VM&, Structure*, Vector<std::unique_ptr<EvacuatedStackSlice>>&& slices, CPURegister* calleeSaves, JSPromise* resultPromise);
+    PinballCompletion(VM&, Structure*, std::unique_ptr<EvacuatedStackSlice>&&, CPURegister* calleeSaves, JSPromise* resultPromise);
     ~PinballCompletion() = default;
 
-    Vector<std::unique_ptr<EvacuatedStackSlice>> m_slices;
+    std::unique_ptr<EvacuatedStackSlice> m_slice;
     CPURegister m_calleeSaves[NUMBER_OF_CALLEE_SAVES_REGISTERS];
     WriteBarrier<JSPromise> m_resultPromise;
 };

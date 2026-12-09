@@ -44,11 +44,26 @@ PinballHandlerContext::PinballHandlerContext(JSGlobalObject* globalObject, CallF
     , vm(&globalObject->vm())
     , handler(uncheckedDowncast<JSFunctionWithFields>(callFrame->jsCallee()))
     , pinball(uncheckedDowncast<PinballCompletion>(handler->getField(JSFunctionWithFields::Field::PromiseHandlerPinballCompletion)))
-    , sliceByteSize(pinball->topSlice()->size() * sizeof(Register))
+    , sliceByteSize(pinball->slice()->size() * sizeof(Register))
     , jspiContext(JSPIContext::Purpose::Completing, *vm, callFrame, pinball->resultPromise())
     , evacuatedCalleeSaves(pinball->calleeSaves())
 {
-    ASSERT(pinball->hasSlices());
+    ASSERT(pinball->hasSlice());
+    ASSERT(!(sliceByteSize % stackAlignmentBytes()));
+#if ASSERT_ENABLED
+    zeroSpan(std::span(arguments));
+#endif
+}
+
+PinballHandlerContext::PinballHandlerContext(JSGlobalObject* globalObject, CallFrame* callFrame, JSPromise* resultPromise, size_t frameByteSize)
+    : globalObject(globalObject)
+    , vm(&globalObject->vm())
+    , handler(uncheckedDowncast<JSFunctionWithFields>(callFrame->jsCallee()))
+    , pinball(nullptr)
+    , sliceByteSize(frameByteSize)
+    , jspiContext(JSPIContext::Purpose::Promising, *vm, callFrame, resultPromise)
+    , evacuatedCalleeSaves(nullptr)
+{
     ASSERT(!(sliceByteSize % stackAlignmentBytes()));
 #if ASSERT_ENABLED
     zeroSpan(std::span(arguments));

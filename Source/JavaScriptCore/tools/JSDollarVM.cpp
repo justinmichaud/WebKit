@@ -39,6 +39,7 @@
 #include "DOMJITCallDOMGetterSnippet.h"
 #include "DOMJITGetterSetter.h"
 #include "Debugger.h"
+#include "DebuggerCallFrame.h"
 #include "ExecutableBaseInlines.h"
 #include "FastMallocAlignedMemoryAllocator.h"
 #include "FrameTracers.h"
@@ -90,6 +91,7 @@
 #include <wtf/StringPrintStream.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/TimeZone.h>
+#include <wtf/text/MakeString.h>
 #include <wtf/WTFProcess.h>
 #include <wtf/threads/BinarySemaphore.h>
 #include <wtf/unicode/icu/ICUHelpers.h>
@@ -2228,6 +2230,8 @@ static JSC_DECLARE_HOST_FUNCTION(functionHasBasicBlockExecuted);
 static JSC_DECLARE_HOST_FUNCTION(functionBasicBlockExecutionCount);
 static JSC_DECLARE_HOST_FUNCTION(functionEnableDebuggerModeWhenIdle);
 static JSC_DECLARE_HOST_FUNCTION(functionDisableDebuggerModeWhenIdle);
+static JSC_DECLARE_HOST_FUNCTION(functionEnableStepOutDebuggerWhenIdle);
+static JSC_DECLARE_HOST_FUNCTION(functionTakeStepOutDebuggerPauses);
 static JSC_DECLARE_HOST_FUNCTION(functionDeleteAllCodeWhenIdle);
 static JSC_DECLARE_HOST_FUNCTION(functionGlobalObjectCount);
 static JSC_DECLARE_HOST_FUNCTION(functionGlobalObjectForObject);
@@ -3922,6 +3926,68 @@ private:
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(DoNothingDebugger);
 
+// A debugger that steps out of the function containing each 'debugger' statement, and
+// continues from every other pause. It records the function of every pause, so tests can
+// check where stepping out lands.
+class StepOutDebugger final : public Debugger {
+    WTF_MAKE_NONCOPYABLE(StepOutDebugger);
+    WTF_MAKE_TZONE_ALLOCATED(StepOutDebugger);
+public:
+    StepOutDebugger(VM& vm)
+        : Debugger(vm)
+    {
+        DollarVMAssertScope assertScope;
+        setPauseOnDebuggerStatementsBreakpoint(Breakpoint::create(1));
+        s_current = this;
+    }
+
+    ~StepOutDebugger() final
+    {
+        if (s_current == this)
+            s_current = nullptr;
+    }
+
+    static StepOutDebugger* current() { return s_current; }
+
+    // Also cancels any step that has not paused yet, so it cannot leak into the next test case.
+    Vector<String> takePauses()
+    {
+        continueProgram();
+        return std::exchange(m_pauses, { });
+    }
+
+private:
+    void sourceParsed(JSGlobalObject*, SourceProvider*, int, const WTF::String&) final
+    {
+        DollarVMAssertScope assertScope;
+    }
+
+#if ENABLE(WEBASSEMBLY)
+    void sourceParsed(JSGlobalObject*, JSWebAssemblyModule*) final
+    {
+        DollarVMAssertScope assertScope;
+    }
+#endif
+
+    void runEventLoopWhilePaused() final
+    {
+        DollarVMAssertScope assertScope;
+        bool atDebuggerStatement = reasonForPause() == PausedForDebuggerStatement;
+        m_pauses.append(makeString(atDebuggerStatement ? "debugger:"_s : "step:"_s, currentDebuggerCallFrame().functionName(vm())));
+        if (atDebuggerStatement)
+            stepOutOfFunction();
+        else
+            continueProgram();
+    }
+
+    static StepOutDebugger* s_current;
+    Vector<String> m_pauses;
+};
+
+StepOutDebugger* StepOutDebugger::s_current = nullptr;
+
+WTF_MAKE_TZONE_ALLOCATED_IMPL(StepOutDebugger);
+
 static EncodedJSValue changeDebuggerModeWhenIdle(JSGlobalObject* globalObject, OptionSet<CodeGenerationMode> codeGenerationMode)
 {
     DollarVMAssertScope assertScope;
@@ -3957,6 +4023,44 @@ JSC_DEFINE_HOST_FUNCTION(functionDisableDebuggerModeWhenIdle, (JSGlobalObject* g
 {
     DollarVMAssertScope assertScope;
     return changeDebuggerModeWhenIdle(globalObject, { });
+}
+
+// Usage: $vm.enableStepOutDebuggerWhenIdle()
+// Attaches a StepOutDebugger once the VM is idle (i.e. after the current top-level program).
+JSC_DEFINE_HOST_FUNCTION(functionEnableStepOutDebuggerWhenIdle, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    if (globalObject->hasDebugger())
+        return JSValue::encode(jsUndefined());
+
+    globalObject->vm().whenIdle([=] () {
+        DollarVMAssertScope assertScope;
+        Debugger* debugger = new StepOutDebugger(globalObject->vm());
+        globalObject->setDebugger(debugger);
+        debugger->activateBreakpoints(); // Also deletes all code.
+    });
+    return JSValue::encode(jsUndefined());
+}
+
+// Usage: let pauses = $vm.takeStepOutDebuggerPauses()
+// Returns the pauses recorded by the StepOutDebugger since the last call, as an array of
+// "debugger:<function name>" and "step:<function name>" strings, and cancels any pending step.
+JSC_DEFINE_HOST_FUNCTION(functionTakeStepOutDebuggerPauses, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    auto* debugger = StepOutDebugger::current();
+    if (!debugger || globalObject->debugger() != debugger)
+        return throwVMError(globalObject, scope, "StepOutDebugger is not attached"_s);
+
+    JSArray* result = constructEmptyArray(globalObject, nullptr);
+    RETURN_IF_EXCEPTION(scope, { });
+    for (auto& pause : debugger->takePauses()) {
+        result->push(globalObject, jsString(vm, pause));
+        RETURN_IF_EXCEPTION(scope, { });
+    }
+    return JSValue::encode(result);
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionDeleteAllCodeWhenIdle, (JSGlobalObject* globalObject, CallFrame*))
@@ -5021,6 +5125,8 @@ void JSDollarVM::finishCreation(VM& vm)
 
     addFunction(vm, alwaysAllow, "enableDebuggerModeWhenIdle"_s, functionEnableDebuggerModeWhenIdle, 0);
     addFunction(vm, alwaysAllow, "disableDebuggerModeWhenIdle"_s, functionDisableDebuggerModeWhenIdle, 0);
+    addFunction(vm, alwaysAllow, "enableStepOutDebuggerWhenIdle"_s, functionEnableStepOutDebuggerWhenIdle, 0);
+    addFunction(vm, alwaysAllow, "takeStepOutDebuggerPauses"_s, functionTakeStepOutDebuggerPauses, 0);
 
     addFunction(vm, alwaysAllow, "deleteAllCodeWhenIdle"_s, functionDeleteAllCodeWhenIdle, 0);
 

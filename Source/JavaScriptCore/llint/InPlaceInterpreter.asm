@@ -1698,14 +1698,15 @@ macro restoreSentinelVMEntryRecordAndReturnWithStackOverflow()
     ret
 end
 
-# Allocate space for the slice to implant and prepare the implant call args.
-# a0 should point at the context and is preserved; temp is a scratch register.
+# Allocate space for the slice to implant (or the call frame of a promising call) and prepare the implant call args.
+# a0 should point at the context and is preserved; temp and temp2 are scratch registers.
 # On stack overflow jump to failLabel with sp same as before the call.
 #
-macro prepareImplantationCall(temp, stackOverflowLabel)
+macro prepareImplantationCall(temp, temp2, stackOverflowLabel)
     loadp PinballHandlerContext::sliceByteSize[a0], temp
     subp temp, sp # sliceByteSize is always stack-aligned by construction
-    bpa sp, JSWebAssemblyInstance::m_stackMirror + StackManager::Mirror::m_softStackLimit[wasmInstance], .stackOK
+    loadp PinballHandlerContext::vm[a0], temp2
+    bpa sp, VMSoftStackLimitOffset[temp2], .stackOK
     addp temp, sp
     jmp stackOverflowLabel
 .stackOK:
@@ -1768,6 +1769,78 @@ end
     ret
 
 
+# EncodedJSValue enterWebAssemblyPromisingFunction(JSGlobalObject* globalObject, CallFrame* callFrame)
+#
+# The entry point of functions produced by WebAssembly.promising(). The overall structure is similar to
+# _pinballHandlerFulfillFunction, and it shares its PinballHandlerContext and sentinel frame, but instead
+# of implanting an evacuated slice into the sentinel frame and returning into it, it calls the wrapped
+# function from the sentinel frame. Either way, if the Wasm code suspends, it teleports into the sentinel
+# frame without restoring callee saves, so we restore our own afterwards.
+#
+global _enterWebAssemblyPromisingFunction
+_enterWebAssemblyPromisingFunction:
+    functionPrologue()
+    alloca(constexpr (sizeof(PinballHandlerContext)), ws0)
+    leap PinballHandlerContext::handlerCalleeSaves[sp], ws0
+    copyCalleeSavesToBuffer(ws0)
+
+    move sp, a2
+    call _webAssemblyPromisingInitContext #(globalObject, callFrame, context)
+    # A zero return means the C++ code already made the call.
+    btpz r0, .enterWebAssemblyPromisingFunction_finish
+    move sp, a0
+    call .jspi_call_promised_function #(context)
+    # Execution returns here from the sentinel frame after the call has returned, thrown or suspended.
+    # The sentinel has already spilled Wasm argument registers into the context.
+
+.enterWebAssemblyPromisingFunction_finish:
+    move sp, a0
+    call _webAssemblyPromisingFinish #(context)
+    leap PinballHandlerContext::handlerCalleeSaves[sp], ws1
+    restoreCalleeSavesFromBuffer(ws1)
+    move cfr, sp
+    functionEpilogue()
+    ret
+
+# Call the function wrapped by a promising wrapper from a sentinel frame. The following is the stack
+# structure when the call is made:
+#
+#   [ _enterWebAssemblyPromisingFunction ]
+#     {struct PinballHandlerContext - at the bottom of the _enterWebAssemblyPromisingFunction frame}
+#   [ sentinel     ] <- VM.topEntryFrame
+#     {arguments of the call}
+#
+# This is the same as .jspi_execute_evacuated_slice right before it returns into the implanted frames,
+# except that the space for the slice holds the call frame header and arguments, like the space
+# vmEntryToJavaScript allocates. The call returns to _exit_implanted_slice.
+#
+.jspi_call_promised_function:
+    functionPrologue()
+    vmEntryRecord(cfr, sp)
+    populateSentinelVMEntryRecord(a0, ws0, ws1)
+
+    prepareImplantationCall(ws0, ws1, .jspi_call_promised_function_stack_overflow) # moves sp further down to allocate space for the call frame, loads a1-a2
+    checkStackPointerAlignment(ws0, 0xbad0fff4)
+    call _webAssemblyPromisingPrepareCall #(context, base)
+
+    addp CallerFrameAndPCSize, sp
+if ARM64E
+    move r0, t5
+    leap _g_config, a7
+    jmp JSCConfigGateMapOffset + (constexpr Gate::jspiPromisingCall) * PtrSize[a7], VMEntryToJITGatePtrTag # JSEntryPtrTag
+    global _jspi_promising_call_trampoline
+    _jspi_promising_call_trampoline:
+    call t5, JSEntryPtrTag
+    global _jspi_promising_call_gate_after
+    _jspi_promising_call_gate_after:
+else
+    call r0, JSEntryPtrTag
+end
+    jmp _exit_implanted_slice
+
+.jspi_call_promised_function_stack_overflow:
+    restoreSentinelVMEntryRecordAndReturnWithStackOverflow()
+
 # EncodedJSValue enterWebAssemblySuspendingFunction(JSGlobalObject* globalObject, CallFrame* callFrame)
 #
 global _enterWebAssemblySuspendingFunction
@@ -1779,24 +1852,13 @@ _enterWebAssemblySuspendingFunction:
     copyCalleeSavesToBuffer(sp)
     move sp, a2
 
-    # While we have the globalObject pointer in a0, fetch and store the address of the callee saves buffer
-    # in vm.topEntryFrame - we will need it later.
-    loadp JSGlobalObject::m_vm[a0], ws0
-    loadp VM::topEntryFrame[ws0], ws0
-    vmEntryRecord(ws0, ws0)
-    leap VMEntryRecord::calleeSaveRegistersBuffer[ws0], ws0
-    push ws0, ws0
-
     cCall3(_runWebAssemblySuspendingFunction)
     # A non-zero return value is the stack frame to teleport to, skipping the evacuated frames.
     # A zero return means we return normally, typically because an exception was thrown.
     btiz r0, .enterWebAssemblySuspendingFunction_normal_return
 
-    # Teleport over the evacuated frames by returning from the frame in r0.
-    # This is where we need the pushed pointer to the callee saves buffer in vm.topEntryFrame.
-    # It holds the initial state of callee saves for the return computed while walking the stack.
-    pop ws1, t5 # don't accidentally clobber r0 (no ws0) on x86
-    restoreCalleeSavesFromBuffer(ws1)
+    # Teleport over the evacuated frames by returning from the frame in r0. It returns into a sentinel
+    # frame, and the function that created it restores its own callee saves, so we leave them as they are.
     move r0, sp
     move 0, r0
     functionEpilogue()
@@ -1835,17 +1897,14 @@ _pinballHandlerFulfillFunction:
     loadp PinballHandlerContext::evacuatedCalleeSaves[sp], ws0
     restoreCalleeSavesFromBuffer(ws0)
 
-.pinballHandlerFulfillFunction_execute:
     move sp, a0
     call .jspi_execute_evacuated_slice #(context)
     # Execution returns here from the sentinel frame after the slice has completed.
     # The sentinel has already spilled Wasm argument registers into the context.
     loadp PinballHandlerContext::stackOverflowDetected[sp], ws0
     btpnz ws0, .pinballHandlerFulfillFunction_stack_overflow
-    # Finish this iteration and loop to the next slice or exit with the result.
     move sp, a0
-    call _pinballHandlerFulfillFunctionContinue #(context) -> true if we should do another cycle
-    btinz r0, .pinballHandlerFulfillFunction_execute
+    call _pinballHandlerFinishFulfill #(context)
 
     # Done. The first Wasm argument is the return value.
     leap PinballHandlerContext::handlerCalleeSaves[sp], ws0
@@ -1885,14 +1944,12 @@ _pinballHandlerFulfillFunction:
 # The code that runs upon that return is _exit_implanted_slice.
 #
 # The sentinel frame ensures that SP is reset to its original value before returning into _pinballHandlerFulfillFunction.
-# That is essential because the caller expects SP to be stable. Wasm slices include additional "headroom" slots
-# above the topmost frame record and returning from them does not by itself reset SP to the bottom of the caller frame.
+# That is essential because the caller expects SP to be stable. The slice includes the JSToWasm frame's arguments
+# above its frame record and returning from it does not by itself reset SP to the bottom of the caller frame.
 # The sentinel also functions as the top VM entry frame (essential for exception unwinding).
 #
-# Wasm Frame 0 may be a WasmToJS frame, and Wasm Frame N may be a JSToWasmFrame.
-# At this time we exclusively use the "slab" slicing strategy, which evacuates the entire Wasm stack portion
-# as a single slice, so Frame 0 is always a WasmToJS frame and Frame N is always a JSToWasmFrame.
-# This assumption for now simplifies exception handling.
+# The entire Wasm stack portion is evacuated as a single slice, so Wasm Frame 0 is always a WasmToJS frame
+# and Wasm Frame N is always a JSToWasm frame.
 #
 .jspi_execute_evacuated_slice:
     # Construct the sentinel and make it a VM entry frame.
@@ -1901,7 +1958,7 @@ _pinballHandlerFulfillFunction:
     vmEntryRecord(cfr, sp)
     populateSentinelVMEntryRecord(a0, ws0, ws1)
 
-    prepareImplantationCall(ws0, .jspi_execute_evacuated_slice_stack_overflow) # moves sp further down to allocate space for implanted frames, loads a1-a2
+    prepareImplantationCall(ws0, ws1, .jspi_execute_evacuated_slice_stack_overflow) # moves sp further down to allocate space for implanted frames, loads a1-a2
     # IMPORTANT: Preserve a0-a2 from here on until the _pinballHandlerImplantSlice call!
     checkStackPointerAlignment(ws0, 0xbad0fff1)
     # Preserve on the stack the arguments buffer ptr. Two copies to keep stack aligned
@@ -2020,7 +2077,7 @@ _pinballHandlerRejectFunction:
     vmEntryRecord(cfr, sp)
     populateSentinelVMEntryRecord(a0, ws0, ws1)
 
-    prepareImplantationCall(ws0, .jspi_unwind_current_slice_stack_overflow) # moves sp further down to allocate space for implanted frames, loads a1-a2
+    prepareImplantationCall(ws0, ws1, .jspi_unwind_current_slice_stack_overflow) # moves sp further down to allocate space for implanted frames, loads a1-a2
     checkStackPointerAlignment(ws0, 0xbad0fff3)
 
     # Set up a pretend throwing frame with a zombie callee and a null codeblock.

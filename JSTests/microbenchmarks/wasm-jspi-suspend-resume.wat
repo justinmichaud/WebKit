@@ -1,17 +1,23 @@
-;; node -e 'globalThis.print = console.log; const fs = require("fs"), f = "JSTests/microbenchmarks/wasm-jspi-suspend-resume"; require("./JSTests/wasm/libwabt.js")().then(wabt => { const m = wabt.parseWat(f + ".wat", fs.readFileSync(f + ".wat", "utf8")); m.resolveNames(); m.validate(); fs.writeFileSync(f + ".wasm", m.toBinary({ write_debug_names: true }).buffer); })'
+;; node -e 'globalThis.print = console.log; const fs = require("fs"), f = "JSTests/microbenchmarks/wasm-jspi-suspend-resume"; require("./JSTests/wasm/libwabt.js")().then(wabt => { const m = wabt.parseWat(f + ".wat", fs.readFileSync(f + ".wat", "utf8"), { simd: true, exceptions: true, reference_types: true, multi_value: true } ); m.resolveNames(); m.validate(); fs.writeFileSync(f + ".wasm", m.toBinary({ write_debug_names: true }).buffer); })'
 
-;; run(n) calls the imported Suspending function n times. Every call suspends
-;; and resumes the whole Wasm stack. It returns the sum of the values the
-;; import returned.
 (module
   (import "env" "suspend" (func $suspend (param i32) (result i32)))
+  (import "env" "print" (func $print (param i64)))
+  (import "env" "dumpWasmStack" (func $dumpWasmStack))
+  (import "env" "e" (tag $e))
+
+  (func $clobber (param $n i32) (param i64) (param i64) (param i64) (param i64) (param i64) (param i64) (param i64) (param i64)
+    (call $print (i64.const 8008))
+    (call $dumpWasmStack)
+    (call $print (i64.const 800008))
+    (call $suspend (local.get $n))
+    ;; (throw $e)
+    (call $print (i64.const 80000008))
+    drop
+  )
 
   (func $run (export "run") (param $n i32) (result i32)
-    (local $i i32)
-    (local $sum i32)
-    (loop $continue
-      (local.set $sum (i32.add (local.get $sum) (call $suspend (local.get $i))))
-      (local.set $i (i32.add (local.get $i) (i32.const 1)))
-      (br_if $continue (i32.lt_u (local.get $i) (local.get $n))))
-    (local.get $sum))
+    (call $clobber (local.get $n) (i64.const 0) (i64.const 0) (i64.const 0) (i64.const 0) (i64.const 0) (i64.const 0) (i64.const 0) (i64.const 0))
+    (local.get $n)
+  )
 )

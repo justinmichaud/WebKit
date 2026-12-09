@@ -81,12 +81,15 @@ extern "C" void relocate_jit_return_pc_trampoline(void);
 extern "C" void exit_implanted_slice(void);
 extern "C" void get_sentinel_frame_return_pc_return_location(void);
 extern "C" void get_sentinel_frame_return_pc_trampoline(void);
+extern "C" void jspi_promising_call_trampoline(void);
+extern "C" void jspi_promising_call_gate_after(void);
 extern "C" void wasm_restore_frame_return(void);
 extern "C" void crossInstanceRestoreFrameOriginalReturnPCRetagTrampoline(void);
 extern "C" void crossInstanceRestoreFrameTaggedRestoreFramePtrTrampoline(void);
 JSC_ANNOTATE_JIT_OPERATION_RETURN(relocate_jit_return_pc_return_location);
 JSC_ANNOTATE_JIT_OPERATION_RETURN(exit_implanted_slice);
 JSC_ANNOTATE_JIT_OPERATION_RETURN(get_sentinel_frame_return_pc_return_location);
+JSC_ANNOTATE_JIT_OPERATION_RETURN(jspi_promising_call_gate_after);
 #endif // ENABLE(WEBASSEMBLY)
 #endif // CPU(ARM64E)
 
@@ -408,6 +411,18 @@ void initialize()
         else
             codeRef.construct(MacroAssemblerCodeRef<NativeToJITGatePtrTag>::createSelfManagedCodeRef(CodePtr<NativeToJITGatePtrTag>::fromTaggedPtr(retagCodePtr<void*, CFunctionPtrTag, NativeToJITGatePtrTag>(&get_sentinel_frame_return_pc_trampoline))));
         g_jscConfig.llint.gateMap[static_cast<unsigned>(Gate::getSentinelFrameReturnPCGate)] = codeRef.get().code().taggedPtr();
+    }
+    {
+        // Like Gate::vmEntryToJavaScript, for the sentinel frame of a WebAssembly.promising() call.
+        static LazyNeverDestroyed<MacroAssemblerCodeRef<VMEntryToJITGatePtrTag>> codeRef;
+#if ENABLE(JIT)
+        if (Options::useJIT()) {
+            auto gateCodeRef = createJSGateThunk(retagCodePtr<void*, CFunctionPtrTag, OperationPtrTag>(&jspi_promising_call_gate_after), JSEntryPtrTag, "jspiPromisingCall");
+            codeRef.construct(gateCodeRef.retagged<VMEntryToJITGatePtrTag>());
+        } else
+#endif
+            codeRef.construct(MacroAssemblerCodeRef<VMEntryToJITGatePtrTag>::createSelfManagedCodeRef(CodePtr<VMEntryToJITGatePtrTag>::fromTaggedPtr(retagCodePtr<void*, CFunctionPtrTag, VMEntryToJITGatePtrTag>(&jspi_promising_call_trampoline))));
+        g_jscConfig.llint.gateMap[static_cast<unsigned>(Gate::jspiPromisingCall)] = codeRef.get().code().taggedPtr();
     }
     {
         static LazyNeverDestroyed<MacroAssemblerCodeRef<NativeToJITGatePtrTag>> codeRef;

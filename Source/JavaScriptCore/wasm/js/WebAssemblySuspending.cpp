@@ -38,7 +38,12 @@
 #include "JSPIContext.h"
 #include "JSPromise.h"
 #include "JSWebAssemblySuspendError.h"
+#include "NativeCallee.h"
 #include "PinballCompletion.h"
+#include "PinballHandlerContext.h"
+#include "VMInspector.h"
+#include "WasmCallee.h"
+#include <wtf/RawPointer.h>
 
 #if ASAN_ENABLED
 #include <sanitizer/asan_interface.h>
@@ -49,42 +54,40 @@ namespace JSC {
 extern "C" JSC_DECLARE_HOST_FUNCTION(enterWebAssemblySuspendingFunction);
 JSC_DECLARE_HOST_FUNCTION(runWebAssemblySuspendingFunction);
 
-enum class SlicingOutcome {
-    None,
-    Success,
-    Overrun,
-    Error
-};
+static constexpr bool verbose = false;
 
-enum class SlicingStrategy {
-    // The entire Wasm stack is captured as a single slice.
-    Slab,
-    // One Wasm frame per slice, with entry/exit frames merged.
-    Frag,
-    // Slab initially, Frag on resuspension.
-    Mixed
-};
+static std::optional<Wasm::CompilationMode> compilationModeOfCallee(CalleeBits calleeBits)
+{
+    if (!calleeBits.isNativeCallee())
+        return std::nullopt;
+    auto* nativeCallee = calleeBits.asNativeCallee();
+    if (nativeCallee->category() != NativeCallee::Category::Wasm)
+        return std::nullopt;
+    return uncheckedDowncast<Wasm::Callee>(nativeCallee)->compilationMode();
+}
 
-constexpr SlicingStrategy slicingStrategy = SlicingStrategy::Slab; // currently only Slab is fully supported
-
-template<typename T>
-struct SlicerDriver {
-
-    static SlicingOutcome slice(VM& vm, CallFrame* callFrame, String& errorMessage, Vector<std::unique_ptr<EvacuatedStackSlice>>& slices, CallFrame*& teleportFrame)
-    {
-        T slicer;
-        StackSlicerFunctor<T> functor(vm, slicer);
-        StackVisitor::visit(callFrame, vm, functor);
-
-        if (!slicer.succeeded()) {
-            errorMessage = slicer.errorMessage();
-            return slicer.didOverrun() ? SlicingOutcome::Overrun : SlicingOutcome::Error;
-        }
-        slices = slicer.reverseAndTakeSlices();
-        teleportFrame = slicer.teleportFrame();
-        return SlicingOutcome::Success;
+// Walk the frames between the Suspending frame and the VM entry frame, checking that they are
+// all Wasm frames: WasmToJS at the bottom, JSToWasm at the top. Returns the JSToWasm frame, or
+// nullptr if there are other (i.e. JS) frames in between.
+static CallFrame* findTeleportFrame(VM& vm, CallFrame* suspendingFrame)
+{
+    EntryFrame* entryFrame = vm.topEntryFrame;
+    CallFrame* frame = suspendingFrame->callerFrame();
+    if (compilationModeOfCallee(frame->callee()) != Wasm::CompilationMode::WasmToJSMode)
+        return nullptr;
+    while (true) {
+        auto mode = compilationModeOfCallee(frame->callee());
+        if (!mode || *mode == Wasm::CompilationMode::WasmBuiltinMode)
+            return nullptr;
+        bool isJSToWasm = *mode == Wasm::CompilationMode::JSToWasmMode || *mode == Wasm::CompilationMode::JSToWasmICMode;
+        if (frame->callerFrameOrEntryFrame() == entryFrame)
+            return isJSToWasm ? frame : nullptr;
+        // JSToWasm not called from the VM entry means JS code called back into Wasm.
+        if (isJSToWasm)
+            return nullptr;
+        frame = frame->callerFrame();
     }
-};
+}
 
 extern "C" void* SYSV_ABI runWebAssemblySuspendingFunction(JSGlobalObject* globalObject, CallFrame* callFrame, CPURegister* originalCalleeSaves) REFERENCED_FROM_ASM WTF_INTERNAL;
 
@@ -92,12 +95,11 @@ extern "C" void* SYSV_ABI runWebAssemblySuspendingFunction(JSGlobalObject* globa
 // is called. The initial entry point is the offlineasm function
 // 'enterWebAssemblySuspendingFunction', which calls here. In the entry function we capture the
 // original values of callee saves before they've been tampered with by this function's prologue.
-// Those callee saves serve two purposes: 1) they are the initial state when walking the stack
-// looking for the teleport target; 2) they are saved in the PinballCompletion and later used as the
-// initial state of callee saves for running the suspended Wasm frames.
+// They are saved in the PinballCompletion and later used as the initial state of callee saves for
+// running the suspended Wasm frames.
 //
-// Returns the FP the entry function should teleport to to skip the evacuated frames, or a nullptr
-// for a normal return.
+// Returns the frame the entry function should return out of (the JSToWasm frame) to skip the
+// evacuated frames, or a nullptr for a normal return.
 
 void* runWebAssemblySuspendingFunction(JSGlobalObject* globalObject, CallFrame* callFrame, CPURegister* originalCalleeSaves)
 {
@@ -106,14 +108,13 @@ void* runWebAssemblySuspendingFunction(JSGlobalObject* globalObject, CallFrame* 
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     // If the topJSPIContext frame was not the entry frame then there could be interleaved C++ or something else.
+    // This does not rule out JS frames between the Wasm frames, because JS and Wasm call each other
+    // without a VM entry; findTeleportFrame() checks for those below.
     JSPIContext* context = vm.topJSPIContext;
     if (!context || vmEntryRecord(vm.topEntryFrame)->prevTopCallFrame() != context->limitFrame) {
         throwException(globalObject, scope, createJSWebAssemblySuspendError(globalObject, vm, "Suspending function called outside of a promising() context"_s));
         return { };
     }
-
-    CPURegister* vmEntryFrameCalleeSaves = vmEntryRecord(vm.topEntryFrame)->calleeSaveRegistersBuffer;
-    memcpySpan(unsafeMakeSpan(vmEntryFrameCalleeSaves, NUMBER_OF_CALLEE_SAVES_REGISTERS), unsafeMakeSpan(originalCalleeSaves, NUMBER_OF_CALLEE_SAVES_REGISTERS));
 
     JSObject* callee = callFrame->jsCallee();
     JSFunctionWithFields* self = uncheckedDowncast<JSFunctionWithFields>(callee);
@@ -133,8 +134,6 @@ void* runWebAssemblySuspendingFunction(JSGlobalObject* globalObject, CallFrame* 
         return { };
     }
 
-    __builtin_prefetch(callFrame, 0, 2);
-
     JSValue result = call(globalObject, wrappedFunction, callData, jsUndefined(), args);
     RETURN_IF_EXCEPTION(scope, { });
 
@@ -146,51 +145,68 @@ void* runWebAssemblySuspendingFunction(JSGlobalObject* globalObject, CallFrame* 
         RETURN_IF_EXCEPTION(scope, { });
     }
 
-    String errorMessage;
-    Vector<std::unique_ptr<EvacuatedStackSlice>> slices;
-    CallFrame* returnOutOfFrame = nullptr;
-    SlicingOutcome outcome = SlicingOutcome::None;
-
-    // There are multiple ways of slicing the wasm stack here. How to pick the best one is something
-    // we will have to research on real workloads. It will likely be some adaptive scheme, perhaps
-    // with profile data associated with the promising wrapper. For now the default strategy is
-    // 'slab', and it's the only one that does the right thing for exceptions. The strategy choice
-    // option is for experimentation only.
-    switch (slicingStrategy) {
-    case SlicingStrategy::Slab:
-        outcome = SlicerDriver<SlabSlicer>::slice(vm, callFrame, errorMessage, slices, returnOutOfFrame);
-        break;
-    case SlicingStrategy::Frag:
-        outcome = SlicerDriver<FragSlicer>::slice(vm, callFrame, errorMessage, slices, returnOutOfFrame);
-        break;
-    case SlicingStrategy::Mixed:
-        if (vm.topJSPIContext->purpose == JSPIContext::Purpose::Promising)
-            outcome = SlicerDriver<SlabSlicer>::slice(vm, callFrame, errorMessage, slices, returnOutOfFrame);
-        else
-            outcome = SlicerDriver<FragSlicer>::slice(vm, callFrame, errorMessage, slices, returnOutOfFrame);
-        break;
-    }
-
-    if (outcome == SlicingOutcome::Overrun) {
-        auto* error = createJSWebAssemblySuspendError(globalObject, vm, "JavaScript frames found between WebAssembly.Suspending and WebAssembly.promising"_s);
-        throwException(globalObject, scope, error);
+    // Our stack now:
+    /*
+     * High memory address
+     *
+     *   enterWebAssemblyPromisingFunction or
+     *   pinballHandlerFulfillFunction   <- context->limitFrame
+     *     {PinballHandlerContext}
+     *   Sentinel frame                  <- vm.topEntryFrame
+     *
+     *   {VMEntryRecord}
+     *   JSToWasm                        <- teleportFrame
+     *   Wasm frames...
+     *   WasmToJS
+     *   Suspending (callFrame, called from WasmToJS)
+     *   enterWebAssemblySuspendingFunction
+     *   This function
+     *
+     * Low memory address
+     */
+    // We evacuate everything from the Suspending frame record up to the VMEntryRecord as a single
+    // slice. When this function returns, enterWebAssemblySuspendingFunction returns out of the
+    // JSToWasm frame, so execution continues in the sentinel frame as if the Wasm call had
+    // returned. The function that created that frame restores its own callee saves, so
+    // nothing needs to unwind them through the evacuated frames. When the slice is resumed, it is
+    // implanted right below a new sentinel's VMEntryRecord, so its layout relative to the entry
+    // record is unchanged, and we return into WasmToJS with the return PC of the Suspending frame.
+    CallFrame* teleportFrame = findTeleportFrame(vm, callFrame);
+    if (!teleportFrame) {
+        throwException(globalObject, scope, createJSWebAssemblySuspendError(globalObject, vm, "JavaScript frames found between WebAssembly.Suspending and WebAssembly.promising"_s));
         return { };
     }
-    if (outcome == SlicingOutcome::Error) {
-        auto errorString = makeString("JSPI stack scan failed: "_s, errorMessage);
-        throwException(globalObject, scope, createJSWebAssemblySuspendError(globalObject, vm, errorString));
-        return { };
-    }
-    ASSERT(outcome == SlicingOutcome::Success);
 
-    auto* pinball = PinballCompletion::create(vm, WTF::move(slices), originalCalleeSaves, vm.topJSPIContext->resultPromise);
+    Register* low = callFrame->registers();
+    SUPPRESS_MEMORY_UNSAFE_CAST // the VMEntryRecord is stack memory directly above the JSToWasm frame's arguments
+    Register* high = reinterpret_cast<Register*>(vmEntryRecord(vm.topEntryFrame));
+    ASSERT(teleportFrame->registers() < high);
+
+    if constexpr (verbose) {
+        dataLogLn("Suspending: evacuating ", RawPointer(low), " to ", RawPointer(high), " (", high - low, " slots) with return PC ", RawPointer(callFrame->rawReturnPC()), ", teleporting out of ", RawPointer(teleportFrame));
+        // The PinballHandlerContext is allocated right above the sentinel frame record (see _exit_implanted_slice).
+        SUPPRESS_MEMORY_UNSAFE_CAST
+        auto* handlerContext = reinterpret_cast<PinballHandlerContext*>(reinterpret_cast<Register*>(vm.topEntryFrame) + CallerFrameAndPC::sizeInRegisters);
+        dataLogLn("  limit frame ", RawPointer(context->limitFrame), " is a ", context->purpose == JSPIContext::Purpose::Completing ? "pinball handler" : "promising wrapper", ", context ", RawPointer(handlerContext));
+#if ASSERT_ENABLED
+        dataLogLn("  magic ", RawHex(handlerContext->magic), handlerContext->magic == PinballHandlerContext::expectedMagic ? " (ok)" : " (BAD)");
+#endif
+        dataLogLn("  pinball ", RawPointer(handlerContext->pinball), ", previous slice bytes ", handlerContext->sliceByteSize, ", handler JSPIContext matches: ", &handlerContext->jspiContext == context);
+        VMInspector::dumpStack(&vm, callFrame, 4);
+        dataLogLn();
+    }
+
+    auto evacuatedStack = EvacuatedStackSlice::create(unsafeMakeSpan(low, high - low));
+
+    // TODO: avoid allocation here, the promising() should pre-allocate room for all of this and we should re-use the fulfil and reject handlers
+    auto* pinball = PinballCompletion::create(vm, WTF::move(evacuatedStack), originalCalleeSaves, vm.topJSPIContext->resultPromise);
     vm.topJSPIContext->completion = pinball;
 
     auto* fulfiller = createPinballCompletionFulfillHandler(vm, globalObject, pinball);
     auto* rejecter = createPinballCompletionRejectHandler(vm, globalObject, pinball);
     promise->performPromiseThen(vm, globalObject, fulfiller, rejecter, jsUndefined());
 
-    return returnOutOfFrame;
+    return teleportFrame;
 }
 
 JSFunctionWithFields* createWebAssemblySuspendingFunction(VM& vm, JSGlobalObject* globalObject, JSObject* wrappedFunction)
