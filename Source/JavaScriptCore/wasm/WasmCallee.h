@@ -278,6 +278,26 @@ struct WasmCodeOrigin {
     unsigned moduleIndex;
 };
 
+// Maps a PC in OMG code to the call site index of the Wasm operation it belongs to. Stack walks ask it for the
+// return PC of every OMG frame, so it is a sorted table to binary search rather than a compressed one to scan.
+class CallSiteIndexMap {
+    WTF_MAKE_TZONE_ALLOCATED(CallSiteIndexMap);
+public:
+    CallSiteIndexMap(const B3::PCToOriginMap&, LinkBuffer&);
+
+    std::optional<CallSiteIndex> find(const void* pc) const;
+
+private:
+    struct Range {
+        uint32_t startOffset;
+        uint32_t callSiteIndex;
+    };
+
+    uintptr_t m_start { 0 };
+    uintptr_t m_end { 0 };
+    FixedVector<Range> m_ranges;
+};
+
 class OptimizingJITCallee : public JITCallee {
     WTF_MAKE_COMPACT_TZONE_ALLOCATED(OptimizingJITCallee);
 public:
@@ -322,7 +342,7 @@ private:
     StackMaps m_stackmaps;
     Vector<WasmCodeOrigin, 0> codeOrigins;
     Vector<Ref<NameSection>, 0> nameSections;
-    Box<PCToCodeOriginMap> m_callSiteIndexMap;
+    std::unique_ptr<CallSiteIndexMap> m_callSiteIndexMap;
     Box<PCToCodeOriginMap> m_pcToCodeOriginMap;
     const Ref<IPIntCallee> m_profiledCallee;
 };

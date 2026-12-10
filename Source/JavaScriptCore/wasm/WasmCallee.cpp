@@ -67,6 +67,7 @@ WTF_MAKE_COMPACT_TZONE_ALLOCATED_IMPL(JSToWasmICCallee);
 
 #if ENABLE(WEBASSEMBLY_BBQJIT) || ENABLE(WEBASSEMBLY_OMGJIT)
 WTF_MAKE_COMPACT_TZONE_ALLOCATED_IMPL(OptimizingJITCallee);
+WTF_MAKE_TZONE_ALLOCATED_IMPL(CallSiteIndexMap);
 #endif
 
 #if ENABLE(WEBASSEMBLY_BBQJIT)
@@ -485,9 +486,9 @@ std::optional<CallSiteIndex> OptimizingJITCallee::tryGetCallSiteIndex(const void
     constexpr bool verbose = false;
     if (m_callSiteIndexMap) {
         dataLogLnIf(verbose, "Querying ", RawPointer(pc));
-        if (std::optional<CodeOrigin> codeOrigin = m_callSiteIndexMap->findPC(removeCodePtrTag<void*>(pc))) {
-            dataLogLnIf(verbose, "Found ", *codeOrigin);
-            return CallSiteIndex { codeOrigin->bytecodeIndex().offset() };
+        if (std::optional<CallSiteIndex> callSiteIndex = m_callSiteIndexMap->find(removeCodePtrTag<void*>(pc))) {
+            dataLogLnIf(verbose, "Found ", callSiteIndex->bits());
+            return callSiteIndex;
         }
     }
     return std::nullopt;
@@ -508,26 +509,59 @@ const StackMap& OptimizingJITCallee::stackmap(CallSiteIndex callSiteIndex) const
     return iter->value;
 }
 
+// This keeps the ranges PCToCodeOriginMapBuilder would: an origin at the PC of the one before it is dropped, and a
+// range runs on while the call site index stays the same. The last origin's PC ends the last range.
+CallSiteIndexMap::CallSiteIndexMap(const B3::PCToOriginMap& originMap, LinkBuffer& linkBuffer)
+{
+    Vector<Range> ranges;
+    std::optional<uintptr_t> previousPC;
+    for (const B3::PCToOriginMap::OriginRange& originRange : originMap.ranges()) {
+        uintptr_t pc = linkBuffer.locationOf<NoPtrTag>(originRange.label).dataLocation<uintptr_t>();
+        if (!previousPC)
+            m_start = pc;
+        else if (*previousPC == pc)
+            continue;
+        RELEASE_ASSERT(!previousPC || *previousPC < pc);
+        previousPC = pc;
+
+        // We stash the location into a BytecodeIndex.
+        uint32_t callSiteIndex = 0;
+        if (auto* origin = originRange.origin.maybeWasmOrigin())
+            callSiteIndex = origin->m_callSiteIndex.bits();
+        if (!ranges.isEmpty() && ranges.last().callSiteIndex == callSiteIndex)
+            continue;
+        ranges.append({ static_cast<uint32_t>(pc - m_start), callSiteIndex });
+    }
+    if (previousPC)
+        m_end = *previousPC;
+    m_ranges = FixedVector<Range>(WTF::move(ranges));
+}
+
+std::optional<CallSiteIndex> CallSiteIndexMap::find(const void* pc) const
+{
+    uintptr_t pcAsInt = std::bit_cast<uintptr_t>(pc);
+    if (pcAsInt < m_start || pcAsInt >= m_end)
+        return std::nullopt;
+
+    uintptr_t offset = pcAsInt - m_start;
+    auto* range = std::upper_bound(m_ranges.begin(), m_ranges.end(), offset, [](uintptr_t offset, const Range& range) {
+        return offset < range.startOffset;
+    });
+    ASSERT(range != m_ranges.begin());
+    return CallSiteIndex::fromBits((range - 1)->callSiteIndex);
+}
+
 Box<PCToCodeOriginMap> OptimizingJITCallee::materializePCToOriginMap(B3::PCToOriginMap&& originMap, LinkBuffer& linkBuffer)
 {
     constexpr bool verbose = false;
     ASSERT(originMap.ranges().size());
     dataLogLnIf(verbose, "Materializing PCToOriginMap of size: ", originMap.ranges().size());
-    constexpr bool shouldBuildMapping = true;
-    PCToCodeOriginMapBuilder builder(shouldBuildMapping);
-    for (const B3::PCToOriginMap::OriginRange& originRange : originMap.ranges()) {
-        B3::Origin b3Origin = originRange.origin;
-        if (auto* origin = b3Origin.maybeWasmOrigin()) {
-            // We stash the location into a BytecodeIndex.
-            builder.appendItem(originRange.label, CodeOrigin(BytecodeIndex(origin->m_callSiteIndex.bits())));
-        } else
-            builder.appendItem(originRange.label, PCToCodeOriginMapBuilder::defaultCodeOrigin());
-    }
-    auto map = Box<PCToCodeOriginMap>::create(WTF::move(builder), linkBuffer);
+    auto map = makeUnique<CallSiteIndexMap>(originMap, linkBuffer);
     WTF::storeStoreFence();
     m_callSiteIndexMap = WTF::move(map);
 
     if (Options::useSamplingProfiler()) {
+        constexpr bool shouldBuildMapping = true;
         PCToCodeOriginMapBuilder samplingProfilerBuilder(shouldBuildMapping);
         for (const B3::PCToOriginMap::OriginRange& originRange : originMap.ranges()) {
             B3::Origin b3Origin = originRange.origin;
