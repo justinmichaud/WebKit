@@ -668,7 +668,8 @@ void Interpreter::getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results,
     }
 }
 
-void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size_t framesToSkip, size_t maxStackSize, JSCell* caller, JSCell* ownerOfCallLinkInfo, CallLinkInfo* callLinkInfo)
+template<size_t inlineCapacity>
+ALWAYS_INLINE void Interpreter::getStackTraceInto(JSCell* owner, Vector<StackFrame, inlineCapacity>& results, size_t framesToSkip, size_t maxStackSize, JSCell* caller, JSCell* ownerOfCallLinkInfo, CallLinkInfo* callLinkInfo)
 {
     AssertNoGC assertNoGC;
     VM& vm = this->vm();
@@ -696,7 +697,7 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
         if (isImplementationVisibilityPrivate(codeBlock))
             return IterationStatus::Continue;
 
-        results.append(StackFrame(vm, owner, codeBlock, bytecodeIndex));
+        results.constructAndAppend(vm, owner, codeBlock, bytecodeIndex);
         return IterationStatus::Continue;
     };
 
@@ -759,7 +760,7 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
                 auto* nativeCallee = visitor->callee().asNativeCallee();
                 switch (nativeCallee->category()) {
                 case NativeCallee::Category::Wasm: {
-                    results.append(StackFrame(visitor->wasmFunctionIndexOrName(), visitor->wasmFunctionIndex()));
+                    results.constructAndAppend(visitor->wasmFunctionIndexOrName(), visitor->wasmFunctionIndex());
                     break;
                 }
                 case NativeCallee::Category::InlineCache: {
@@ -767,9 +768,9 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
                 }
                 }
             } else if (!!visitor->codeBlock() && !visitor->codeBlock()->unlinkedCodeBlock()->isBuiltinFunction())
-                results.append(StackFrame(vm, owner, visitor->callee().asCell(), visitor->codeBlock(), visitor->bytecodeIndex()));
+                results.constructAndAppend(vm, owner, visitor->callee().asCell(), visitor->codeBlock(), visitor->bytecodeIndex());
             else
-                results.append(StackFrame(vm, owner, visitor->callee().asCell()));
+                results.constructAndAppend(vm, owner, visitor->callee().asCell());
 
             previousEntryFrame = currentEntryFrame;
             previousEntryFrameStackTraceInsertPos = results.size();
@@ -789,6 +790,15 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
                 results.insertVector(asyncStackTraceInsertPos, asyncFrames);
         }
     }
+}
+
+void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size_t framesToSkip, size_t maxStackSize, JSCell* caller, JSCell* ownerOfCallLinkInfo, CallLinkInfo* callLinkInfo)
+{
+    // The frames go to a buffer on the stack first, so that the trace an error keeps is allocated once, at about its
+    // final size, rather than grown through every capacity on the way there.
+    Vector<StackFrame, 64> frames;
+    getStackTraceInto(owner, frames, framesToSkip, maxStackSize, caller, ownerOfCallLinkInfo, callLinkInfo);
+    results.appendVector(WTF::move(frames));
 }
 
 String Interpreter::stackTraceAsString(VM& vm, const Vector<StackFrame>& stackTrace)

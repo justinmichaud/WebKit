@@ -28,6 +28,7 @@
 #include "StackVisitorInlines.h"
 
 #include "ClonedArguments.h"
+#include "DFGCodeOriginPool.h"
 #include "DebuggerPrimitives.h"
 #include "ExecutableBaseInlines.h"
 #include "InlineCallFrame.h"
@@ -81,16 +82,18 @@ void StackVisitor::unwindToMachineCodeBlockFrameSlow()
 void StackVisitor::readOptimizedFrame(CallFrame* callFrame, CodeBlock* codeBlock)
 {
     ASSERT(codeBlock->inherits<CodeBlock>());
-    CallSiteIndex index = callFrame->callSiteIndex();
-    ASSERT(codeBlock->canGetCodeOrigin(index));
-    if (!codeBlock->canGetCodeOrigin(index)) {
+    // This is CodeBlock::canGetCodeOrigin() and CodeBlock::codeOrigin() with one lookup of the code origins.
+    auto& codeOrigins = codeBlock->codeOrigins();
+    unsigned index = callFrame->callSiteIndex().bits();
+    ASSERT(index < codeOrigins.size());
+    if (index >= codeOrigins.size()) [[unlikely]] {
         // See assertion above. In release builds, we try to protect ourselves
         // from crashing even though stack walking will be goofed up.
         m_frame.setToEnd();
         return;
     }
 
-    CodeOrigin codeOrigin = codeBlock->codeOrigin(index);
+    CodeOrigin codeOrigin = codeOrigins.get(index);
     readInlinedFrame(callFrame, &codeOrigin);
 }
 
