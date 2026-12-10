@@ -105,7 +105,7 @@ ALWAYS_INLINE void StackVisitor::readFrame(CallFrame* callFrame)
 
 #if ENABLE(DFG_JIT)
     // Only DFG and FTL code may have inlined frames, and their call site index is a code origin's.
-    if (codeBlock->hasCodeOrigins()) [[unlikely]] {
+    if (codeBlock->hasCodeOrigins()) {
         readOptimizedFrame(callFrame, codeBlock);
         return;
     }

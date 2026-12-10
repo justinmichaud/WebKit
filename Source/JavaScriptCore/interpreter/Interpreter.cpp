@@ -811,7 +811,7 @@ ALWAYS_INLINE static HandlerInfo* findExceptionHandler(StackVisitor& visitor, Co
 
     // The visitor read the bytecode index of a machine frame of the LLInt or baseline from its call site index already.
     unsigned exceptionHandlerIndex;
-    if (JSC::JITCode::isOptimizingJIT(codeBlock->jitType())) [[unlikely]]
+    if (JSC::JITCode::isOptimizingJIT(codeBlock->jitType()))
         exceptionHandlerIndex = visitor->callFrame()->callSiteIndex().bits();
     else
         exceptionHandlerIndex = visitor->bytecodeIndex().offset();
