@@ -25,6 +25,7 @@
 
 #include "config.h"
 #include "StackVisitor.h"
+#include "StackVisitorInlines.h"
 
 #include "ClonedArguments.h"
 #include "DebuggerPrimitives.h"
@@ -41,116 +42,45 @@
 namespace JSC {
 
 StackVisitor::StackVisitor(CallFrame* startFrame, VM& vm, bool skipFirstFrame)
+    : StackVisitor(InlineTag::Inline, startFrame, vm, skipFirstFrame)
 {
-    CallFrame* topFrame = nullptr;
-    if (startFrame) {
-        ASSERT(!vm.topCallFrame || static_cast<void*>(vm.topCallFrame) != vm.topEntryFrame);
-
-        m_frame.m_entryFrame = vm.topEntryFrame;
-        topFrame = vm.topCallFrame;
-        if (topFrame) {
-            m_previousReturnPC = vm.maybeReturnPC;
-            if (skipFirstFrame || topFrame->isZombieFrame()) {
-                m_previousReturnPC = topFrame->rawReturnPC();
-                topFrame = topFrame->callerFrame(m_frame.m_entryFrame);
-                m_topEntryFrameIsEmpty = (m_frame.m_entryFrame != vm.topEntryFrame);
-                if (startFrame == vm.topCallFrame)
-                    startFrame = topFrame;
-            }
-        }
-    }
-    readFrame(topFrame);
-
-    // Find the frame the caller wants to start unwinding from.
-    while (m_frame.callFrame() && m_frame.callFrame() != startFrame)
-        gotoNextFrame();
 }
 
 void StackVisitor::gotoNextFrame()
 {
-    m_frame.m_index++;
+    gotoNextFrameInline();
+}
+
 #if ENABLE(DFG_JIT)
-    if (m_frame.isInlinedDFGFrame()) {
-        InlineCallFrame* inlineCallFrame = m_frame.inlineCallFrame();
-        CodeOrigin* callerCodeOrigin = inlineCallFrame->getCallerSkippingTailCalls();
-        if (!callerCodeOrigin) {
-            while (inlineCallFrame) {
-                readInlinedFrame(m_frame.callFrame(), &inlineCallFrame->directCaller);
-                inlineCallFrame = m_frame.inlineCallFrame();
-            }
-            m_frame.m_entryFrame = m_frame.m_callerEntryFrame;
-            readFrame(m_frame.callerFrame());
-        } else
-            readInlinedFrame(m_frame.callFrame(), callerCodeOrigin);
+void StackVisitor::gotoNextFrameFromInlinedDFGFrame()
+{
+    InlineCallFrame* inlineCallFrame = m_frame.inlineCallFrame();
+    CodeOrigin* callerCodeOrigin = inlineCallFrame->getCallerSkippingTailCalls();
+    if (callerCodeOrigin) {
+        readInlinedFrame(m_frame.callFrame(), callerCodeOrigin);
         return;
     }
-#endif // ENABLE(DFG_JIT)
+
+    while (inlineCallFrame) {
+        readInlinedFrame(m_frame.callFrame(), &inlineCallFrame->directCaller);
+        inlineCallFrame = m_frame.inlineCallFrame();
+    }
     m_frame.m_entryFrame = m_frame.m_callerEntryFrame;
     readFrame(m_frame.callerFrame());
 }
 
-void StackVisitor::unwindToMachineCodeBlockFrame()
+void StackVisitor::unwindToMachineCodeBlockFrameSlow()
 {
-#if ENABLE(DFG_JIT)
-    if (m_frame.isInlinedDFGFrame()) {
-        CodeOrigin codeOrigin = m_frame.inlineCallFrame()->directCaller;
-        while (codeOrigin.inlineCallFrame())
-            codeOrigin = codeOrigin.inlineCallFrame()->directCaller;
-        readNonInlinedFrame(m_frame.callFrame(), &codeOrigin);
-    }
-#endif
+    CodeOrigin codeOrigin = m_frame.inlineCallFrame()->directCaller;
+    while (codeOrigin.inlineCallFrame())
+        codeOrigin = codeOrigin.inlineCallFrame()->directCaller;
+    CallFrame* callFrame = m_frame.callFrame();
+    readMachineFrame(callFrame, callFrame->callee(), callFrame->codeBlock(), codeOrigin.bytecodeIndex());
 }
 
-inline CallFrame* StackVisitor::updatePreviousReturnPCIfNecessary(CallFrame* callFrame)
+void StackVisitor::readOptimizedFrame(CallFrame* callFrame, CodeBlock* codeBlock)
 {
-    if (m_frame.m_callFrame) {
-        if (m_frame.m_callFrame != callFrame)
-            m_previousReturnPC = m_frame.m_callFrame->rawReturnPC();
-    }
-    return callFrame;
-}
-
-void StackVisitor::readFrame(CallFrame* callFrame)
-{
-    if (!callFrame) {
-        m_frame.setToEnd();
-        return;
-    }
-
-    if (callFrame->isNativeCalleeFrame()) {
-        readInlinableNativeCalleeFrame(callFrame);
-        return;
-    }
-
-#if !ENABLE(DFG_JIT)
-    readNonInlinedFrame(callFrame);
-
-#else // !ENABLE(DFG_JIT)
-    // If the frame doesn't have a code block, then it's not a DFG frame.
-    // Hence, we're not at an inlined frame.
-    CodeBlock* codeBlock = callFrame->codeBlock();
-    if (!codeBlock) {
-        readNonInlinedFrame(callFrame);
-        return;
-    }
-
-#if ASSERT_ENABLED
-    if (!codeBlock->inherits<CodeBlock>()) {
-        dataLogLn("Invalid codeblock type: ", *(JSCell*)codeBlock);
-        dataLogLn("Callee: ", RawPointer(callFrame->unsafeCallee().rawPtr()));
-        ASSERT_NOT_REACHED();
-        readNonInlinedFrame(callFrame);
-        return;
-    }
-#endif
-
-    // If the code block does not have any code origins, then there's no
-    // inlining. Hence, we're not at an inlined frame.
-    if (!codeBlock->hasCodeOrigins()) {
-        readNonInlinedFrame(callFrame);
-        return;
-    }
-
+    ASSERT(codeBlock->inherits<CodeBlock>());
     CallSiteIndex index = callFrame->callSiteIndex();
     ASSERT(codeBlock->canGetCodeOrigin(index));
     if (!codeBlock->canGetCodeOrigin(index)) {
@@ -161,161 +91,136 @@ void StackVisitor::readFrame(CallFrame* callFrame)
     }
 
     CodeOrigin codeOrigin = codeBlock->codeOrigin(index);
-    if (!codeOrigin.inlineCallFrame()) {
-        readNonInlinedFrame(callFrame, &codeOrigin);
+    readInlinedFrame(callFrame, &codeOrigin);
+}
+
+void StackVisitor::readInlinedFrame(CallFrame* callFrame, CodeOrigin* codeOrigin)
+{
+    ASSERT(codeOrigin);
+    InlineCallFrame* inlineCallFrame = codeOrigin->inlineCallFrame();
+    if (!inlineCallFrame || !inlineCallFrame->stackOffset) {
+        readMachineFrame(callFrame, callFrame->callee(), callFrame->codeBlock(), codeOrigin->bytecodeIndex());
         return;
     }
 
-    readInlinedFrame(callFrame, &codeOrigin);
-#endif // !ENABLE(DFG_JIT)
-}
-
-void StackVisitor::readNonInlinedFrame(CallFrame* callFrame, CodeOrigin* codeOrigin)
-{
-    m_frame.m_callFrame = updatePreviousReturnPCIfNecessary(callFrame);
-    m_frame.m_returnPC = m_previousReturnPC;
-    m_frame.m_argumentCountIncludingThis = callFrame->argumentCountIncludingThis();
-    m_frame.m_callerEntryFrame = m_frame.m_entryFrame;
-    m_frame.m_callerFrame = callFrame->callerFrame(m_frame.m_callerEntryFrame);
-    m_frame.m_callerIsEntryFrame = m_frame.m_callerEntryFrame != m_frame.m_entryFrame;
+    updatePreviousReturnPC(callFrame);
     m_frame.m_isWasmFrame = false;
+    m_frame.m_wasmDistanceFromDeepestInlineFrame = 0;
+    m_frame.m_inlineDFGCallFrame = inlineCallFrame;
+    m_frame.m_codeBlock = inlineCallFrame->baselineCodeBlock.get();
+    m_frame.m_bytecodeIndex = codeOrigin->bytecodeIndex();
+    m_frame.m_callee = inlineCallFrame->calleeForCallFrame(callFrame);
+    ASSERT(!!m_frame.callee().rawPtr());
+
+    // The callerFrame just needs to be non-null to indicate that we
+    // haven't reached the last frame yet. Setting it to the root
+    // frame (i.e. the callFrame that this inlined frame is called from)
+    // would work just fine.
+    m_frame.m_callerFrame = callFrame;
+    m_frame.m_callerEntryFrame = m_frame.m_entryFrame;
+    m_frame.m_callerIsEntryFrame = false;
+}
+#endif // ENABLE(DFG_JIT)
+
+void StackVisitor::readNativeCalleeFrame(CallFrame* callFrame)
+{
+    // Stepping from a frame OMG inlined to its caller reads the same machine frame again, one
+    // inlined frame further out.
+    unsigned depth = m_frame.m_callFrame == callFrame ? m_frame.m_wasmDistanceFromDeepestInlineFrame : 0;
+
+    updatePreviousReturnPC(callFrame);
     m_frame.m_callee = callFrame->callee();
+    m_frame.m_codeBlock = nullptr;
+    m_frame.m_bytecodeIndex = BytecodeIndex(0);
 #if ENABLE(DFG_JIT)
     m_frame.m_inlineDFGCallFrame = nullptr;
 #endif
     m_frame.m_wasmDistanceFromDeepestInlineFrame = 0;
+    m_frame.m_wasmCodeOrigin = nullptr;
+    readCallerFrame(callFrame);
 
-    m_frame.m_codeBlock = callFrame->isNativeCalleeFrame() ? nullptr : callFrame->codeBlock();
-    m_frame.m_bytecodeIndex = !m_frame.codeBlock() ? BytecodeIndex(0)
-        : codeOrigin ? codeOrigin->bytecodeIndex()
-        : callFrame->bytecodeIndex();
-
-    RELEASE_ASSERT(!callFrame->isNativeCalleeFrame());
-}
-
-void StackVisitor::readInlinableNativeCalleeFrame(CallFrame* callFrame)
-{
-    RELEASE_ASSERT(callFrame->callee().isNativeCallee());
-    auto& callee = *callFrame->callee().asNativeCallee();
+    auto& callee = *m_frame.m_callee.asNativeCallee();
     switch (callee.category()) {
     case NativeCallee::Category::Wasm: {
-#if ENABLE(WEBASSEMBLY)
-        auto& wasmCallee = uncheckedDowncast<Wasm::Callee>(callee);
-        auto depth = m_frame.m_wasmDistanceFromDeepestInlineFrame;
-        m_frame.m_callFrame = updatePreviousReturnPCIfNecessary(callFrame);
-        m_frame.m_returnPC = m_previousReturnPC;
         m_frame.m_isWasmFrame = true;
-        m_frame.m_argumentCountIncludingThis = callFrame->argumentCountIncludingThis();
-        m_frame.m_callerEntryFrame = m_frame.m_entryFrame;
-        m_frame.m_callerFrame = callFrame->callerFrame(m_frame.m_callerEntryFrame);
-        m_frame.m_callerIsEntryFrame = m_frame.m_callerEntryFrame != m_frame.m_entryFrame;
-        m_frame.m_callee = callFrame->callee();
-        m_frame.m_codeBlock = nullptr;
-        m_frame.m_wasmDistanceFromDeepestInlineFrame = 0;
-        m_frame.m_wasmCallSiteIndexBits = callFrame->callSiteIndex().bits();
-
-        m_frame.m_wasmFunctionIndexOrName = wasmCallee.indexOrName();
-        m_frame.m_wasmFunctionIndex = wasmCallee.index();
-
+        if (!depth)
+            m_frame.m_hasWasmCallSiteIndex = false;
 #if ENABLE(WEBASSEMBLY_OMGJIT)
-        bool canInline = isAnyOMG(wasmCallee.compilationMode());
-        if (!canInline)
+        auto& wasmCallee = uncheckedDowncast<Wasm::Callee>(callee);
+        if (!isAnyOMG(wasmCallee.compilationMode()))
             return;
 
         const auto& omgCallee = uncheckedDowncast<const Wasm::OptimizingJITCallee>(wasmCallee);
+        if (!omgCallee.hasInlinedFunctions())
+            return;
+
         bool isInlined = false;
-
-        // Because PC is just after the call instruction, to query to the origin for the call instruction, we decrease it by 1.
-        // While it can be pointing at the broken offset (e.g. all ARM64 instructions are 4-byte aligned), it is still fine since map is controlling pc with range.
-        auto callSiteIndexFromPC = omgCallee.tryGetCallSiteIndex(std::bit_cast<void*>(std::bit_cast<uintptr_t>(removeCodePtrTag<void*>(m_frame.m_returnPC)) - 1));
-        RELEASE_ASSERT(callSiteIndexFromPC);
-        CallSiteIndex callSiteIndex = callSiteIndexFromPC.value();
-        m_frame.m_wasmCallSiteIndexBits = callSiteIndex.bits();
-
-        auto codeOrigin = omgCallee.getCodeOrigin(callSiteIndex.bits(), depth, isInlined);
-        auto indexOrName = omgCallee.getIndexOrName(codeOrigin);
+        auto* codeOrigin = omgCallee.getCodeOrigin(m_frame.wasmCallSiteIndex().bits(), depth, isInlined);
         if (!isInlined)
             return;
 
         // The callerFrame just needs to be non-null to indicate that we
         // haven't reached the last frame yet.
         m_frame.m_callerFrame = callFrame;
+        m_frame.m_callerEntryFrame = m_frame.m_entryFrame;
+        m_frame.m_callerIsEntryFrame = false;
         m_frame.m_wasmDistanceFromDeepestInlineFrame = depth + 1;
-        m_frame.m_wasmFunctionIndexOrName = indexOrName;
-        m_frame.m_wasmFunctionIndex = codeOrigin->functionIndex;
+        m_frame.m_wasmCodeOrigin = codeOrigin;
 #else
         UNUSED_VARIABLE(depth);
 #endif
-#else
-        UNUSED_PARAM(callFrame);
-#endif
-        break;
-    }
-    case NativeCallee::Category::InlineCache: {
-        m_frame.m_callFrame = updatePreviousReturnPCIfNecessary(callFrame);
-        m_frame.m_returnPC = m_previousReturnPC;
-        m_frame.m_argumentCountIncludingThis = callFrame->argumentCountIncludingThis();
-        m_frame.m_callerEntryFrame = m_frame.m_entryFrame;
-        m_frame.m_callerFrame = callFrame->callerFrame(m_frame.m_callerEntryFrame);
-        m_frame.m_callerIsEntryFrame = m_frame.m_callerEntryFrame != m_frame.m_entryFrame;
-        m_frame.m_isWasmFrame = false;
-        m_frame.m_callee = callFrame->callee();
-#if ENABLE(DFG_JIT)
-        m_frame.m_inlineDFGCallFrame = nullptr;
-#endif
-        m_frame.m_wasmDistanceFromDeepestInlineFrame = 0;
-
-        m_frame.m_codeBlock = nullptr;
-        m_frame.m_bytecodeIndex = BytecodeIndex(0);
-        break;
-    }
-    }
-}
-
-#if ENABLE(DFG_JIT)
-NODELETE static int inlinedFrameOffset(CodeOrigin* codeOrigin)
-{
-    InlineCallFrame* inlineCallFrame = codeOrigin->inlineCallFrame();
-    int frameOffset = inlineCallFrame ? inlineCallFrame->stackOffset : 0;
-    return frameOffset;
-}
-
-void StackVisitor::readInlinedFrame(CallFrame* callFrame, CodeOrigin* codeOrigin)
-{
-    ASSERT(codeOrigin);
-    m_frame.m_isWasmFrame = false;
-    m_frame.m_wasmDistanceFromDeepestInlineFrame = 0;
-
-    int frameOffset = inlinedFrameOffset(codeOrigin);
-    bool isInlined = !!frameOffset;
-    if (isInlined) {
-        InlineCallFrame* inlineCallFrame = codeOrigin->inlineCallFrame();
-
-        m_frame.m_callFrame = updatePreviousReturnPCIfNecessary(callFrame);
-        m_frame.m_returnPC = m_previousReturnPC;
-        m_frame.m_inlineDFGCallFrame = inlineCallFrame;
-        if (inlineCallFrame->argumentCountRegister.isValid())
-            m_frame.m_argumentCountIncludingThis = callFrame->r(inlineCallFrame->argumentCountRegister).unboxedInt32();
-        else
-            m_frame.m_argumentCountIncludingThis = inlineCallFrame->argumentCountIncludingThis;
-        m_frame.m_codeBlock = inlineCallFrame->baselineCodeBlock.get();
-        m_frame.m_bytecodeIndex = codeOrigin->bytecodeIndex();
-
-        JSFunction* callee = inlineCallFrame->calleeForCallFrame(callFrame);
-        m_frame.m_callee = callee;
-        ASSERT(!!m_frame.callee().rawPtr());
-
-        // The callerFrame just needs to be non-null to indicate that we
-        // haven't reached the last frame yet. Setting it to the root
-        // frame (i.e. the callFrame that this inlined frame is called from)
-        // would work just fine.
-        m_frame.m_callerFrame = callFrame;
         return;
     }
-
-    readNonInlinedFrame(callFrame, codeOrigin);
+    case NativeCallee::Category::InlineCache:
+        m_frame.m_isWasmFrame = false;
+        return;
+    }
 }
-#endif // ENABLE(DFG_JIT)
+
+CallSiteIndex StackVisitor::Frame::computeWasmCallSiteIndex() const
+{
+    ASSERT(m_isWasmFrame);
+#if ENABLE(WEBASSEMBLY_OMGJIT)
+    auto& wasmCallee = uncheckedDowncast<Wasm::Callee>(*m_callee.asNativeCallee());
+    if (isAnyOMG(wasmCallee.compilationMode())) {
+        // OMG does not store the call site index in the frame. Because PC is just after the call instruction, to
+        // query to the origin for the call instruction, we decrease it by 1. While it can be pointing at the broken
+        // offset (e.g. all ARM64 instructions are 4-byte aligned), it is still fine since map is controlling pc with range.
+        const auto& omgCallee = uncheckedDowncast<const Wasm::OptimizingJITCallee>(wasmCallee);
+        auto callSiteIndex = omgCallee.tryGetCallSiteIndex(std::bit_cast<void*>(std::bit_cast<uintptr_t>(removeCodePtrTag<void*>(m_returnPC)) - 1));
+        RELEASE_ASSERT(callSiteIndex);
+        return *callSiteIndex;
+    }
+#endif
+    return m_callFrame->callSiteIndex();
+}
+
+size_t StackVisitor::Frame::argumentCountIncludingThis() const
+{
+#if ENABLE(DFG_JIT)
+    if (InlineCallFrame* inlineCallFrame = m_inlineDFGCallFrame) {
+        if (inlineCallFrame->argumentCountRegister.isValid())
+            return m_callFrame->r(inlineCallFrame->argumentCountRegister).unboxedInt32();
+        return inlineCallFrame->argumentCountIncludingThis;
+    }
+#endif
+    return m_callFrame->argumentCountIncludingThis();
+}
+
+Wasm::IndexOrName StackVisitor::Frame::wasmFunctionIndexOrName() const
+{
+    ASSERT(m_isWasmFrame);
+#if ENABLE(WEBASSEMBLY)
+    auto& wasmCallee = uncheckedDowncast<Wasm::Callee>(*m_callee.asNativeCallee());
+#if ENABLE(WEBASSEMBLY_OMGJIT)
+    if (m_wasmCodeOrigin)
+        return uncheckedDowncast<const Wasm::OptimizingJITCallee>(wasmCallee).getIndexOrName(m_wasmCodeOrigin);
+#endif
+    return wasmCallee.indexOrName();
+#else
+    return { };
+#endif
+}
 
 StackVisitor::Frame::CodeType StackVisitor::Frame::codeType() const
 {
@@ -348,35 +253,19 @@ StackVisitor::Frame::CodeType StackVisitor::Frame::codeType() const
 }
 
 #if ENABLE(ASSEMBLER)
-const RegisterAtOffsetList* StackVisitor::Frame::calleeSaveRegistersForUnwinding()
+const RegisterAtOffsetList* StackVisitor::Frame::nativeCalleeSaveRegistersForUnwinding() const
 {
-    if (!NUMBER_OF_CALLEE_SAVES_REGISTERS)
-        return nullptr;
-
-    if (isInlinedDFGFrame())
-        return nullptr;
-
-    if (isNativeCalleeFrame()) {
-        auto* nativeCallee = callee().asNativeCallee();
-        switch (nativeCallee->category()) {
-        case NativeCallee::Category::Wasm: {
+    auto* nativeCallee = callee().asNativeCallee();
+    switch (nativeCallee->category()) {
+    case NativeCallee::Category::Wasm:
 #if ENABLE(WEBASSEMBLY)
-            auto* wasmCallee = uncheckedDowncast<Wasm::Callee>(nativeCallee);
-            if (auto* calleeSaveRegisters = wasmCallee->calleeSaveRegisters())
-                return calleeSaveRegisters;
-#endif // ENABLE(WEBASSEMBLY)
-            break;
-        }
-        case NativeCallee::Category::InlineCache: {
-            break;
-        }
-        }
+        return uncheckedDowncast<Wasm::Callee>(nativeCallee)->calleeSaveRegisters();
+#else
+        return nullptr;
+#endif
+    case NativeCallee::Category::InlineCache:
         return nullptr;
     }
-
-    if (CodeBlock* codeBlock = this->codeBlock())
-        return codeBlock->jitCode()->calleeSaveRegisters();
-
     return nullptr;
 }
 #endif // ENABLE(ASSEMBLER)
@@ -387,7 +276,7 @@ String StackVisitor::Frame::functionName() const
 
     switch (codeType()) {
     case CodeType::Wasm:
-        traceLine = makeString(m_wasmFunctionIndexOrName);
+        traceLine = makeString(wasmFunctionIndexOrName());
         break;
     case CodeType::Eval:
         traceLine = "eval code"_s;
@@ -519,15 +408,6 @@ LineColumn StackVisitor::Frame::computeLineAndColumn() const
     return lineColumn;
 }
 
-void StackVisitor::Frame::setToEnd()
-{
-    m_callFrame = nullptr;
-#if ENABLE(DFG_JIT)
-    m_inlineDFGCallFrame = nullptr;
-#endif
-    m_isWasmFrame = false;
-}
-
 bool StackVisitor::Frame::isImplementationVisibilityPrivate() const
 {
     ImplementationVisibility implementationVisibility = [&] () -> ImplementationVisibility {
@@ -571,12 +451,15 @@ size_t StackVisitor::Frame::wasmFunctionIndex() const
 {
     ASSERT(isNativeCalleeFrame());
     ASSERT(m_isWasmFrame);
-    return m_wasmFunctionIndex;
-}
-
-CallSiteIndex StackVisitor::Frame::wasmCallSiteIndex() const
-{
-    return CallSiteIndex::fromBits(m_wasmCallSiteIndexBits);
+#if ENABLE(WEBASSEMBLY)
+#if ENABLE(WEBASSEMBLY_OMGJIT)
+    if (m_wasmCodeOrigin)
+        return m_wasmCodeOrigin->functionIndex;
+#endif
+    return uncheckedDowncast<Wasm::Callee>(*m_callee.asNativeCallee()).index();
+#else
+    return 0;
+#endif
 }
 
 void StackVisitor::Frame::dump(PrintStream& out, Indenter indent) const

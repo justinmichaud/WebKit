@@ -58,6 +58,18 @@ concept StackVisitorFunctor = requires(const T t, StackVisitor& visitor) {
     //     IterationStatus operator()(StackVisitor&) const;
 };
 
+namespace Wasm {
+struct WasmCodeOrigin;
+}
+
+// StackVisitor walks the stack one logical frame at a time: a machine frame, or a frame that
+// DFG, FTL or OMG inlined into one. Stepping reads only what every walk needs (the frame, its
+// caller, its callee and its CodeBlock); what only some walks need is computed when asked for.
+//
+// StackVisitor::visit() steps through out-of-line calls and suits walks that are rare. A walk on
+// a hot path (unwinding, capturing a stack trace) uses StackVisitor::visitInline() from
+// StackVisitorInlines.h, which inlines the step for machine frames of the LLInt, baseline and
+// host functions; optimized, inlined and Wasm frames take an out-of-line slow path.
 class StackVisitor {
 public:
     class Frame {
@@ -72,7 +84,7 @@ public:
         };
 
         size_t index() const { return m_index; }
-        size_t argumentCountIncludingThis() const { return m_argumentCountIncludingThis; }
+        NODELETE size_t argumentCountIncludingThis() const;
         bool callerIsEntryFrame() const { return m_callerIsEntryFrame; }
         bool isWasmFrame() const { return m_isWasmFrame; }
         CallFrame* callerFrame() const { return m_callerFrame; }
@@ -90,16 +102,12 @@ public:
         void* returnPC() const { return m_returnPC; }
 
         bool isNativeFrame() const { return !codeBlock() && !isNativeCalleeFrame(); }
-        bool isInlinedDFGFrame() const { return !isNativeCalleeFrame() && !!inlineCallFrame(); }
+        bool isInlinedDFGFrame() const { return !!inlineCallFrame(); }
         bool isNativeCalleeFrame() const { return m_callee.isNativeCallee(); }
-        Wasm::IndexOrName const wasmFunctionIndexOrName()
-        {
-            ASSERT(isNativeCalleeFrame());
-            return m_wasmFunctionIndexOrName;
-        }
+        JS_EXPORT_PRIVATE Wasm::IndexOrName wasmFunctionIndexOrName() const;
         NODELETE size_t wasmFunctionIndex() const;
 
-        NODELETE CallSiteIndex wasmCallSiteIndex() const;
+        inline CallSiteIndex wasmCallSiteIndex() const;
 
         JS_EXPORT_PRIVATE String functionName() const;
         JS_EXPORT_PRIVATE String sourceURL() const;
@@ -113,7 +121,7 @@ public:
         JS_EXPORT_PRIVATE LineColumn computeLineAndColumn() const;
 
 #if ENABLE(ASSEMBLER)
-        const RegisterAtOffsetList* calleeSaveRegistersForUnwinding();
+        NODELETE const RegisterAtOffsetList* nativeCalleeSaveRegistersForUnwinding() const;
 #endif
 
         ClonedArguments* createArguments(VM&);
@@ -128,27 +136,41 @@ public:
         Frame() { }
         ~Frame() { }
 
-        NODELETE void setToEnd();
-
+        void setToEnd()
+        {
+            m_callFrame = nullptr;
 #if ENABLE(DFG_JIT)
-        InlineCallFrame* m_inlineDFGCallFrame { nullptr };
+            m_inlineDFGCallFrame = nullptr;
 #endif
-        unsigned m_wasmDistanceFromDeepestInlineFrame { 0 };
+            m_isWasmFrame = false;
+        }
+
+        bool isInlinedWasmFrame() const { return m_wasmDistanceFromDeepestInlineFrame; }
+        NODELETE CallSiteIndex computeWasmCallSiteIndex() const;
+
         CallFrame* m_callFrame { nullptr };
+        CallFrame* m_callerFrame { nullptr };
         EntryFrame* m_entryFrame { nullptr };
         EntryFrame* m_callerEntryFrame { nullptr };
-        CallFrame* m_callerFrame { nullptr };
         CalleeBits m_callee { };
         CodeBlock* m_codeBlock { nullptr };
         void* m_returnPC { nullptr };
         size_t m_index { 0 };
-        size_t m_argumentCountIncludingThis { 0 };
+#if ENABLE(DFG_JIT)
+        InlineCallFrame* m_inlineDFGCallFrame { nullptr };
+#endif
         BytecodeIndex m_bytecodeIndex { };
         bool m_callerIsEntryFrame : 1 { false };
         bool m_isWasmFrame : 1 { false };
-        Wasm::IndexOrName m_wasmFunctionIndexOrName { };
-        size_t m_wasmFunctionIndex { 0 };
-        uint32_t m_wasmCallSiteIndexBits { };
+        mutable bool m_hasWasmCallSiteIndex : 1 { false };
+
+        // Only Wasm frames use these. A frame OMG inlined is at a non-zero distance from the
+        // deepest frame inlined at its machine frame's call site, and has the code origin of
+        // its function. Every frame of one machine frame shares the call site index, which the
+        // first to need it looks up from the return PC.
+        unsigned m_wasmDistanceFromDeepestInlineFrame { 0 };
+        mutable uint32_t m_wasmCallSiteIndexBits { 0 };
+        const Wasm::WasmCodeOrigin* m_wasmCodeOrigin { nullptr };
 
         friend class StackVisitor;
     };
@@ -172,24 +194,35 @@ public:
         }
     }
 
+    // Defined in StackVisitorInlines.h.
+    template <EmptyEntryFrameAction action = ContinueIfTopEntryFrameIsEmpty, StackVisitorFunctor Functor>
+    static void visitInline(CallFrame* startFrame, VM&, NOESCAPE const Functor&, bool skipFirstFrame = false);
+
     Frame& operator*() { return m_frame; }
     ALWAYS_INLINE Frame* operator->() { return &m_frame; }
-    void unwindToMachineCodeBlockFrame();
+    inline void unwindToMachineCodeBlockFrame();
 
     bool topEntryFrameIsEmpty() const { return m_topEntryFrameIsEmpty; }
 
 private:
+    enum class InlineTag { Inline };
     JS_EXPORT_PRIVATE StackVisitor(CallFrame* startFrame, VM&, bool skipFirstFrame);
+    inline StackVisitor(InlineTag, CallFrame* startFrame, VM&, bool skipFirstFrame);
 
     JS_EXPORT_PRIVATE void gotoNextFrame();
+    inline void gotoNextFrameInline();
 
-    void readFrame(CallFrame*);
-    void readInlinableNativeCalleeFrame(CallFrame*);
-    void readNonInlinedFrame(CallFrame*, CodeOrigin* = nullptr);
+    inline void readFrame(CallFrame*);
+    inline void updatePreviousReturnPC(CallFrame*);
+    inline void readCallerFrame(CallFrame*);
+    inline void readMachineFrame(CallFrame*, CalleeBits, CodeBlock*, BytecodeIndex);
+    NEVER_INLINE void readNativeCalleeFrame(CallFrame*);
 #if ENABLE(DFG_JIT)
+    NEVER_INLINE void readOptimizedFrame(CallFrame*, CodeBlock*);
+    NEVER_INLINE void gotoNextFrameFromInlinedDFGFrame();
+    NEVER_INLINE void unwindToMachineCodeBlockFrameSlow();
     void readInlinedFrame(CallFrame*, CodeOrigin*);
 #endif
-    NODELETE CallFrame* updatePreviousReturnPCIfNecessary(CallFrame*);
 
     Frame m_frame;
     void* m_previousReturnPC { nullptr };

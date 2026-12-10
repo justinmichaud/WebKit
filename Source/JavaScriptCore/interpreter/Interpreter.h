@@ -80,6 +80,7 @@ using JSOrWasmInstruction = Variant<const JSInstruction*, uintptr_t /* IPIntOffs
     class ProgramExecutable;
     class ModuleProgramExecutable;
     class Register;
+    class RegisterAtOffsetList;
     class JSAsyncFunctionGenerator;
     class JSGenerator;
     class JSObject;
@@ -217,14 +218,27 @@ using JSOrWasmInstruction = Variant<const JSInstruction*, uintptr_t /* IPIntOffs
     protected:
         inline UnwindFunctorBase(VM&);
 
-        void copyCalleeSavesToEntryFrameCalleeSavesBuffer(StackVisitor&) const;
-        void notifyDebuggerOfUnwinding(JSGlobalObject*, CallFrame*) const;
+        inline void copyCalleeSavesToEntryFrameCalleeSavesBuffer(StackVisitor&) const;
+        inline void notifyDebuggerOfUnwinding(CallFrame*) const;
 
         VM& m_vm;
 #if ENABLE(ASSEMBLER)
         std::span<const int8_t> m_vmCalleeSaveBufferSlotsByRegIndex;
         VMEntryRecord* m_vmEntryRecord;
+        const RegisterAtOffsetList& m_llintBaselineCalleeSaveRegisters;
+#if ENABLE(DFG_JIT)
+        const RegisterAtOffsetList& m_dfgCalleeSaveRegisters;
 #endif
+#endif
+        // Only a Debugger can be a global object's debugger, and every Debugger is in its VM's list,
+        // so a VM with none has nothing to notify of any frame.
+        bool m_hasDebuggers;
+
+    private:
+#if ENABLE(ASSEMBLER)
+        inline const RegisterAtOffsetList* calleeSaveRegistersForUnwinding(StackVisitor&) const;
+#endif
+        NEVER_INLINE void notifyDebuggerOfUnwindingSlow(CallFrame*) const;
     };
 } // namespace JSC
 

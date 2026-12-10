@@ -74,7 +74,7 @@ struct SlicerDriver {
     {
         T slicer;
         StackSlicerFunctor<T> functor(vm, slicer);
-        StackVisitor::visit(callFrame, vm, functor);
+        StackVisitor::visitInline(callFrame, vm, functor);
 
         if (!slicer.succeeded()) {
             errorMessage = slicer.errorMessage();

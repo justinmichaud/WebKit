@@ -39,6 +39,7 @@
 #include "ProtoCallFrameInlines.h"
 #include "StackAlignment.h"
 #include "StackVisitor.h"
+#include "StackVisitorInlines.h"
 #include "UnlinkedCodeBlock.h"
 #include "VMTrapsInlines.h"
 #include <wtf/UnalignedAccess.h>
@@ -178,53 +179,79 @@ inline UnwindFunctorBase::UnwindFunctorBase(VM& vm)
 #if ENABLE(ASSEMBLER)
     , m_vmCalleeSaveBufferSlotsByRegIndex(RegisterSet::vmCalleeSaveBufferSlotsByRegIndex())
     , m_vmEntryRecord(vm.topEntryFrame ? vmEntryRecord(vm.topEntryFrame) : nullptr)
+    , m_llintBaselineCalleeSaveRegisters(RegisterAtOffsetList::llintBaselineCalleeSaveRegisters())
+#if ENABLE(DFG_JIT)
+    , m_dfgCalleeSaveRegisters(RegisterAtOffsetList::dfgCalleeSaveRegisters())
 #endif
+#endif
+    , m_hasDebuggers(vm.hasDebuggers())
 {
 }
 
-inline void UnwindFunctorBase::copyCalleeSavesToEntryFrameCalleeSavesBuffer(StackVisitor& visitor) const
+#if ENABLE(ASSEMBLER)
+ALWAYS_INLINE const RegisterAtOffsetList* UnwindFunctorBase::calleeSaveRegistersForUnwinding(StackVisitor& visitor) const
+{
+    if (!NUMBER_OF_CALLEE_SAVES_REGISTERS)
+        return nullptr;
+
+    if (visitor->isInlinedDFGFrame())
+        return nullptr;
+
+    if (visitor->isNativeCalleeFrame()) [[unlikely]]
+        return visitor->nativeCalleeSaveRegistersForUnwinding();
+
+    CodeBlock* codeBlock = visitor->codeBlock();
+    if (!codeBlock)
+        return nullptr;
+
+    // This is JITCode::calleeSaveRegisters() with the lists looked up once per unwinding, and without the
+    // RefPtr<JITCode> that CodeBlock::jitCode() returns, whose reference count is two atomic operations.
+    switch (codeBlock->jitType()) {
+#if ENABLE(FTL_JIT)
+    case JITType::FTLJIT:
+        return codeBlock->jitCode()->calleeSaveRegisters();
+#endif
+#if ENABLE(DFG_JIT)
+    case JITType::DFGJIT:
+        return &m_dfgCalleeSaveRegisters;
+#endif
+    default:
+        return &m_llintBaselineCalleeSaveRegisters;
+    }
+}
+#endif
+
+ALWAYS_INLINE void UnwindFunctorBase::copyCalleeSavesToEntryFrameCalleeSavesBuffer(StackVisitor& visitor) const
 {
 #if ENABLE(ASSEMBLER)
-    CallFrame* callFrame = visitor->callFrame();
-    const RegisterAtOffsetList* currentCalleeSaves = visitor->calleeSaveRegistersForUnwinding();
-
+    const RegisterAtOffsetList* currentCalleeSaves = calleeSaveRegistersForUnwinding(visitor);
     if (!currentCalleeSaves)
         return;
 
-    auto dontCopyRegisters = RegisterSet::stackRegisters();
-    CPURegister* frame = reinterpret_cast<CPURegister*>(callFrame->registers());
-
-    unsigned registerCount = currentCalleeSaves->registerCount();
-    VMEntryRecord* record = m_vmEntryRecord;
-    for (unsigned i = 0; i < registerCount; i++) {
-        RegisterAtOffset currentEntry = currentCalleeSaves->at(i);
-        if (dontCopyRegisters.contains(currentEntry.reg(), IgnoreVectors))
+    // Read everything the loop needs up front: the stores into the buffer could alias any of it.
+    const CPURegister* frame = reinterpret_cast<const CPURegister*>(visitor->callFrame()->registers());
+    CPURegister* buffer = m_vmEntryRecord->calleeSaveRegistersBuffer;
+    const int8_t* bufferSlots = m_vmCalleeSaveBufferSlotsByRegIndex.data();
+    size_t bufferSlotCount = m_vmCalleeSaveBufferSlotsByRegIndex.size();
+    for (const RegisterAtOffset& currentEntry : *currentCalleeSaves) {
+        Reg reg = currentEntry.reg();
+        if (reg == MacroAssembler::stackPointerRegister || reg == MacroAssembler::framePointerRegister)
             continue;
-        int8_t bufferSlot = m_vmCalleeSaveBufferSlotsByRegIndex[currentEntry.reg().index()];
+        unsigned regIndex = reg.index();
+        RELEASE_ASSERT(regIndex < bufferSlotCount);
+        int8_t bufferSlot = bufferSlots[regIndex];
         RELEASE_ASSERT(bufferSlot >= 0);
-        record->calleeSaveRegistersBuffer[bufferSlot] = *(frame + currentEntry.offsetAsIndex());
+        buffer[bufferSlot] = frame[currentEntry.offsetAsIndex()];
     }
 #else
     UNUSED_PARAM(visitor);
 #endif
 }
 
-ALWAYS_INLINE void UnwindFunctorBase::notifyDebuggerOfUnwinding(JSGlobalObject* globalObject, CallFrame* callFrame) const
+ALWAYS_INLINE void UnwindFunctorBase::notifyDebuggerOfUnwinding(CallFrame* callFrame) const
 {
-    Debugger* debugger = globalObject->debugger();
-    if (!debugger) [[likely]]
-        return;
-
-    DeferTermination deferScope(m_vm);
-    auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(m_vm);
-
-    SuspendExceptionScope scope(m_vm);
-    if (callFrame->isNativeCalleeFrame()
-        || (callFrame->callee().isCell() && callFrame->callee().asCell()->inherits<JSFunction>()))
-        debugger->unwindEvent(callFrame);
-    else
-        debugger->didExecuteProgram(callFrame);
-    catchScope.assertNoException();
+    if (m_hasDebuggers) [[unlikely]]
+        notifyDebuggerOfUnwindingSlow(callFrame);
 }
 
 } // namespace JSC

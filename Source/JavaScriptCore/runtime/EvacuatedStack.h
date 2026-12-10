@@ -223,7 +223,7 @@ public:
         , m_scanner(scanner)
     { }
 
-    IterationStatus operator() (StackVisitor&) const;
+    ALWAYS_INLINE IterationStatus operator() (StackVisitor&) const;
 
 private:
     Slicer& m_scanner;
@@ -231,16 +231,14 @@ private:
 
 
 template <ConcreteStackSlicer Slicer>
-IterationStatus StackSlicerFunctor<Slicer>::operator() (StackVisitor& visitor) const
+ALWAYS_INLINE IterationStatus StackSlicerFunctor<Slicer>::operator() (StackVisitor& visitor) const
 {
     visitor.unwindToMachineCodeBlockFrame();
 
     IterationStatus result = m_scanner.step(m_vm, visitor);
 
     if (result == IterationStatus::Continue) {
-        auto* currentFrame = visitor->callFrame();
-        JSGlobalObject* lexicalGlobalObject = currentFrame->lexicalGlobalObject(m_vm);
-        notifyDebuggerOfUnwinding(lexicalGlobalObject, currentFrame);
+        notifyDebuggerOfUnwinding(visitor->callFrame());
         copyCalleeSavesToEntryFrameCalleeSavesBuffer(visitor);
     }
     return result;

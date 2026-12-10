@@ -1155,6 +1155,7 @@ public:
     NODELETE void removeDebugger(Debugger&);
     template<typename Func>
     void forEachDebugger(NOESCAPE const Func&);
+    bool hasDebuggers() const { return !m_debuggers.isEmpty(); }
 
     void changeNumberOfActiveJITPlans(int64_t value)
     {

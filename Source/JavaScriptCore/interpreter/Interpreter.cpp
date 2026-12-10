@@ -732,7 +732,7 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
         }
     };
 
-    StackVisitor::visit(callFrame, vm, [&] (StackVisitor& visitor) ALWAYS_INLINE_LAMBDA {
+    StackVisitor::visitInline(callFrame, vm, [&](StackVisitor& visitor) ALWAYS_INLINE_LAMBDA {
         if (results.size() >= maxStackSize)
             return IterationStatus::Done;
 
@@ -809,12 +809,12 @@ ALWAYS_INLINE static HandlerInfo* findExceptionHandler(StackVisitor& visitor, Co
     ASSERT(!visitor->isInlinedDFGFrame());
 #endif
 
-    CallFrame* callFrame = visitor->callFrame();
+    // The visitor read the bytecode index of a machine frame of the LLInt or baseline from its call site index already.
     unsigned exceptionHandlerIndex;
-    if (JSC::JITCode::isOptimizingJIT(codeBlock->jitType()))
-        exceptionHandlerIndex = callFrame->callSiteIndex().bits();
+    if (JSC::JITCode::isOptimizingJIT(codeBlock->jitType())) [[unlikely]]
+        exceptionHandlerIndex = visitor->callFrame()->callSiteIndex().bits();
     else
-        exceptionHandlerIndex = callFrame->bytecodeIndex().offset();
+        exceptionHandlerIndex = visitor->bytecodeIndex().offset();
 
     return codeBlock->handlerForIndex(exceptionHandlerIndex, requiredHandler);
 }
@@ -879,7 +879,7 @@ bool Interpreter::isExceptionCaughtByUserCatchClause()
     AssertNoGC assertNoGC;
     VM& vm = this->vm();
     bool result = false;
-    StackVisitor::visit(vm.topCallFrame, vm, [&](StackVisitor& visitor) ALWAYS_INLINE_LAMBDA {
+    StackVisitor::visitInline(vm.topCallFrame, vm, [&](StackVisitor& visitor) ALWAYS_INLINE_LAMBDA {
         if (visitor->isNativeCalleeFrame())
             return IterationStatus::Done;
 
@@ -946,6 +946,25 @@ CatchInfo::CatchInfo(const Wasm::HandlerInfo* handler, const Wasm::Callee* calle
 }
 #endif
 
+void UnwindFunctorBase::notifyDebuggerOfUnwindingSlow(CallFrame* callFrame) const
+{
+    JSGlobalObject* globalObject = callFrame->lexicalGlobalObject(m_vm);
+    Debugger* debugger = globalObject->debugger();
+    if (!debugger)
+        return;
+
+    DeferTermination deferScope(m_vm);
+    auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(m_vm);
+
+    SuspendExceptionScope scope(m_vm);
+    if (callFrame->isNativeCalleeFrame()
+        || (callFrame->callee().isCell() && callFrame->callee().asCell()->inherits<JSFunction>()))
+        debugger->unwindEvent(callFrame);
+    else
+        debugger->didExecuteProgram(callFrame);
+    catchScope.assertNoException();
+}
+
 class UnwindFunctor : UnwindFunctorBase {
 public:
     UnwindFunctor(VM& vm, CallFrame*& callFrame, Exception* exception, JSValue thrownValue, CodeBlock*& codeBlock, CatchInfo& handler)
@@ -980,53 +999,29 @@ public:
     }
 #endif
 
-    IterationStatus operator()(StackVisitor& visitor) const
+    ALWAYS_INLINE IterationStatus operator()(StackVisitor& visitor) const
     {
         visitor.unwindToMachineCodeBlockFrame();
         m_callFrame = visitor->callFrame();
         m_codeBlock = visitor->codeBlock();
 
-        m_handler.m_valid = false;
         if (m_codeBlock) {
             if (!m_isTermination) {
-                m_handler = { findExceptionHandler(visitor, m_codeBlock, RequiredHandler::AnyHandler), m_codeBlock };
-                if (m_handler.m_valid)
+                if (HandlerInfo* handler = findExceptionHandler(visitor, m_codeBlock, RequiredHandler::AnyHandler)) {
+                    m_handler = { handler, m_codeBlock };
                     return IterationStatus::Done;
-            }
-        }
-
-        CalleeBits callee = visitor->callee();
-        if (callee.isNativeCallee()) {
-            NativeCallee* nativeCallee = callee.asNativeCallee();
-            switch (nativeCallee->category()) {
-            case NativeCallee::Category::Wasm: {
-#if ENABLE(WEBASSEMBLY)
-                if (m_catchableFromWasm) {
-                    auto* wasmCallee = uncheckedDowncast<Wasm::Callee>(nativeCallee);
-                    if (wasmCallee->hasExceptionHandlers()) {
-                        JSWebAssemblyInstance* instance = m_callFrame->wasmInstance();
-                        unsigned exceptionHandlerIndex = visitor->wasmCallSiteIndex().bits();
-                        auto* wasmHandler = wasmCallee->handlerForIndex(*instance, exceptionHandlerIndex, m_wasmTag.get());
-                        m_handler = { wasmHandler, wasmCallee };
-                        if (m_handler.m_valid) {
-                            if (m_wasmTag == &Wasm::Tag::jsExceptionTag())
-                                m_exception->wrapValueForJSTag(instance->realm());
-                            m_callFrame->setCallSiteIndex(visitor->wasmCallSiteIndex());
-                            return IterationStatus::Done;
-                        }
-                    }
                 }
-#endif
-                break;
-            }
-            case NativeCallee::Category::InlineCache: {
-                break;
-            }
             }
         }
 
-        JSGlobalObject* globalObject = m_callFrame->lexicalGlobalObject(m_vm);
-        notifyDebuggerOfUnwinding(globalObject, m_callFrame);
+#if ENABLE(WEBASSEMBLY)
+        if (visitor->isWasmFrame()) [[unlikely]] {
+            if (findWasmExceptionHandler(visitor))
+                return IterationStatus::Done;
+        }
+#endif
+
+        notifyDebuggerOfUnwinding(m_callFrame);
 
         copyCalleeSavesToEntryFrameCalleeSavesBuffer(visitor);
 
@@ -1038,6 +1033,27 @@ public:
     }
 
 private:
+#if ENABLE(WEBASSEMBLY)
+    NEVER_INLINE bool findWasmExceptionHandler(StackVisitor& visitor) const
+    {
+        if (!m_catchableFromWasm)
+            return false;
+        auto* wasmCallee = uncheckedDowncast<Wasm::Callee>(visitor->callee().asNativeCallee());
+        if (!wasmCallee->hasExceptionHandlers())
+            return false;
+        JSWebAssemblyInstance* instance = m_callFrame->wasmInstance();
+        unsigned exceptionHandlerIndex = visitor->wasmCallSiteIndex().bits();
+        auto* wasmHandler = wasmCallee->handlerForIndex(*instance, exceptionHandlerIndex, m_wasmTag.get());
+        if (!wasmHandler)
+            return false;
+        m_handler = { wasmHandler, wasmCallee };
+        if (m_wasmTag == &Wasm::Tag::jsExceptionTag())
+            m_exception->wrapValueForJSTag(instance->realm());
+        m_callFrame->setCallSiteIndex(visitor->wasmCallSiteIndex());
+        return true;
+    }
+#endif
+
     CallFrame*& m_callFrame;
     bool m_isTermination;
     CodeBlock*& m_codeBlock;
@@ -1092,7 +1108,7 @@ NEVER_INLINE CatchInfo Interpreter::unwind(VM& vm, CallFrame*& callFrame, Except
     // Calculate an exception handler vPC, unwinding call frames as necessary.
     CatchInfo catchInfo;
     UnwindFunctor functor(vm, callFrame, exception, exceptionValue, codeBlock, catchInfo);
-    StackVisitor::visit<StackVisitor::TerminateIfTopEntryFrameIsEmpty>(callFrame, vm, functor);
+    StackVisitor::visitInline<StackVisitor::TerminateIfTopEntryFrameIsEmpty>(callFrame, vm, functor);
 
     if (vm.hasCheckpointOSRSideState())
         vm.popAllCheckpointOSRSideStateUntil(callFrame);
