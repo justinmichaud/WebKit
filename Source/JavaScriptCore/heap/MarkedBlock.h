@@ -743,10 +743,11 @@ namespace WTF {
 struct MarkedBlockHash : PtrHash<JSC::MarkedBlock*> {
     static unsigned hash(JSC::MarkedBlock* const& key)
     {
-        // Aligned VM regions tend to be monotonically increasing integers,
-        // which is a great hash function, but we have to remove the low bits,
-        // since they're always zero, which is a terrible hash function!
-        return reinterpret_cast<uintptr_t>(key) / JSC::MarkedBlock::blockSize;
+        // The low bits of a block's address are always zero, so drop them. The block numbers left are
+        // mostly consecutive, and used as they are they fill runs of adjacent buckets, which blocks that
+        // come and go turn into long runs of deleted buckets for every insertion to probe through, so
+        // mix them.
+        return intHash(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(key) / JSC::MarkedBlock::blockSize));
     }
 };
 
