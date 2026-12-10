@@ -149,6 +149,7 @@ $(JSC_BUILTINS_FILES_PATTERNS) : $(BUILTINS_GENERATOR_SCRIPTS) $(JavaScriptCore_
 
 OBJECT_LUT_HEADERS = \
     ArrayConstructor.lut.h \
+    ArrayPrototype.lut.h \
     AsyncFromSyncIteratorPrototype.lut.h \
     AsyncGeneratorPrototype.lut.h \
     AtomicsObject.lut.h \
@@ -158,6 +159,7 @@ OBJECT_LUT_HEADERS = \
     ConsoleObject.lut.h \
     DateConstructor.lut.h \
     DatePrototype.lut.h \
+    ErrorConstructor.lut.h \
     ErrorPrototype.lut.h \
     FinalizationRegistryPrototype.lut.h \
     FunctionPrototype.lut.h \
@@ -196,6 +198,7 @@ OBJECT_LUT_HEADERS = \
     JSWebAssembly.lut.h \
     MapConstructor.lut.h \
     MapIteratorPrototype.lut.h \
+    MapPrototype.lut.h \
     MathObject.lut.h \
     NumberConstructor.lut.h \
     NumberPrototype.lut.h \
@@ -207,6 +210,7 @@ OBJECT_LUT_HEADERS = \
     RegExpPrototype.lut.h \
     RegExpStringIteratorPrototype.lut.h \
     SetIteratorPrototype.lut.h \
+    SetPrototype.lut.h \
     StringConstructor.lut.h \
     StringIteratorPrototype.lut.h \
     StringPrototype.lut.h \

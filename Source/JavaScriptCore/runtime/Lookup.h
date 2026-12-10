@@ -491,7 +491,7 @@ inline bool getStaticPropertySlotFromTable(VM& vm, const ClassInfo* classInfo, c
 
 // The table is the one value is in.
 template<StaticPropertyReifyMode mode = StaticPropertyReifyMode::WithTransition>
-inline void reifyStaticProperty(VM& vm, const ClassInfo* classInfo, std::span<const HashTableValue>, const PropertyName& propertyName, const HashTableValue& value, JSObject& thisObj)
+inline void reifyStaticProperty(VM& vm, const ClassInfo* classInfo, std::span<const HashTableValue> table, const PropertyName& propertyName, const HashTableValue& value, JSObject& thisObj)
 {
     constexpr bool withTransition = mode == StaticPropertyReifyMode::WithTransition;
     unsigned attributes = attributesForStructure(value.attributes());
@@ -613,7 +613,7 @@ inline void putDirectStaticPropertyAliasWithoutTransition(VM& vm, JSObject& this
 
 // Reifies every entry of a table during the object's creation, without structure transitions. For a table that is one of
 // the object's class's static tables, JSObject::reifyAllStaticPropertiesWithoutTransition also marks them reified.
-inline void reifyStaticPropertiesWithoutTransition(VM& vm, const ClassInfo* classInfo, std::span<const HashTableValue>, JSObject& thisObj)
+inline void reifyStaticPropertiesWithoutTransition(VM& vm, const ClassInfo* classInfo, std::span<const HashTableValue> table, JSObject& thisObj)
 {
     for (auto& value : table) {
         if (value.m_key.isNull())

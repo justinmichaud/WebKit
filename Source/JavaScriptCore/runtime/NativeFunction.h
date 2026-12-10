@@ -137,8 +137,10 @@ public:
     RawNativeFunction constructor() const { return m_constructor; }
     constexpr const CompileTimeHostFunctionRegistry& registry() const { return *m_registry; }
     constexpr unsigned id() const { return m_id; }
+WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
     constexpr const CompileTimeHostFunctionInfo& info() const { return m_registry->infos[m_id]; }
     constexpr const char* nameCharacters() const { return m_registry->names + info().nameOffset; }
+WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
     ASCIILiteral name() const { return ASCIILiteral::fromLiteralUnsafe(nameCharacters()); }
 
     // Comparing against a runtime function pointer, e.g. to take a fast path, is fine.

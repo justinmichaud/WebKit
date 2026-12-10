@@ -100,6 +100,7 @@ ObjectConstructor::ObjectConstructor(VM& vm, Structure* structure)
 
 void ObjectConstructor::finishCreation(VM& vm, JSGlobalObject* globalObject, ObjectPrototype* objectPrototype)
 {
+    UNUSED_PARAM(globalObject);
     Base::finishCreation(vm, 1, Identifiers::ObjectAtom().string(), PropertyAdditionMode::WithoutStructureTransition);
 
     putDirectWithoutTransition(vm, Identifiers::prototypeAtom(), objectPrototype, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
