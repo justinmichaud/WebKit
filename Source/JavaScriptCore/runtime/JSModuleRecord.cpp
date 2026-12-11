@@ -43,6 +43,9 @@
 #include <wtf/text/MakeString.h>
 
 namespace JSC {
+namespace JSModuleRecordInternal {
+static constexpr bool verbose = true;
+}
 
 const ClassInfo JSModuleRecord::s_info = { "ModuleRecord"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(JSModuleRecord) };
 
@@ -104,6 +107,7 @@ JSValue JSModuleRecord::evaluate(JSGlobalObject* globalObject, JSValue sentValue
         return { };
     }
 
+    dataLogLnIf(JSModuleRecordInternal::verbose, "Loader [execute] ", moduleKey());
     ModuleProgramExecutable* executable = m_moduleProgramExecutable.get();
     JSValue resultOrAwaitedValue = vm.interpreter.executeModuleProgram(this, executable, globalObject, moduleEnvironment(), sentValue, resumeMode);
     RETURN_IF_EXCEPTION(scope, { });
@@ -167,6 +171,7 @@ ModuleProgramExecutable* JSModuleRecord::getOrMakeExecutable(JSGlobalObject* glo
     if (SourceProfiler::g_profilerHook) [[unlikely]]
         SourceProfiler::profile(SourceProfiler::Type::Module, sourceCode());
 
+    dataLogLnIf(JSModuleRecordInternal::verbose, "Loader [get bytecode] ", moduleKey());
     executable = ModuleProgramExecutable::tryCreate(globalObject, sourceCode());
     RETURN_IF_EXCEPTION(scope, nullptr);
     m_moduleProgramExecutable.set(vm, this, executable);

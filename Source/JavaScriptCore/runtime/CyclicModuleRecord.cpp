@@ -45,6 +45,9 @@
 #include <wtf/text/MakeString.h>
 
 namespace JSC {
+namespace CyclicModuleRecordInternal {
+static constexpr bool verbose = true;
+}
 
 const ClassInfo CyclicModuleRecord::s_info = { "CyclicModuleRecord"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(CyclicModuleRecord) };
 
@@ -69,6 +72,26 @@ void CyclicModuleRecord::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 }
 
 DEFINE_VISIT_CHILDREN(CyclicModuleRecord);
+
+static ASCIILiteral statusName(CyclicModuleRecord::Status status)
+{
+    switch (status) {
+    case CyclicModuleRecord::Status::New: return "New"_s;
+    case CyclicModuleRecord::Status::Unlinked: return "Unlinked"_s;
+    case CyclicModuleRecord::Status::Linking: return "Linking"_s;
+    case CyclicModuleRecord::Status::Linked: return "Linked"_s;
+    case CyclicModuleRecord::Status::Evaluating: return "Evaluating"_s;
+    case CyclicModuleRecord::Status::EvaluatingAsync: return "EvaluatingAsync"_s;
+    case CyclicModuleRecord::Status::Evaluated: return "Evaluated"_s;
+    }
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
+void CyclicModuleRecord::setStatus(Status newStatus)
+{
+    dataLogLnIf(CyclicModuleRecordInternal::verbose, "Loader [module] ", moduleKey(), ": ", statusName(m_status), " -> ", statusName(newStatus));
+    m_status = newStatus;
+}
 
 void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, RefPtr<ScriptFetcher> scriptFetcher)
 {

@@ -161,6 +161,7 @@ UnlinkedCodeBlockType* CodeCache::getUnlinkedGlobalCodeBlock(VM& vm, ExecutableT
         std::nullopt);
     UnlinkedCodeBlockType* unlinkedCodeBlock = m_sourceCode.findCacheAndUpdateAge<UnlinkedCodeBlockType>(vm, key);
     if (unlinkedCodeBlock && Options::useCodeCache()) {
+        dataLogLnIf(CodeCacheInternal::verbose, "BytecodeCache: [hit] using cached ", UnlinkedCodeBlockType::info()->className, " for ", source.provider()->sourceURL());
         executable->recordParse(unlinkedCodeBlock->codeFeatures(), unlinkedCodeBlock->lexicallyScopedFeatures(), unlinkedCodeBlock->hasCapturedVariables());
         if (unlinkedCodeBlock->sourceURLDirective())
             source.provider()->setSourceURLDirective(unlinkedCodeBlock->sourceURLDirective());
@@ -169,13 +170,16 @@ UnlinkedCodeBlockType* CodeCache::getUnlinkedGlobalCodeBlock(VM& vm, ExecutableT
         return unlinkedCodeBlock;
     }
 
+    dataLogLnIf(CodeCacheInternal::verbose, "BytecodeCache: [miss] parsing and generating ", UnlinkedCodeBlockType::info()->className, " for ", source.provider()->sourceURL());
     unlinkedCodeBlock = generateUnlinkedCodeBlock<UnlinkedCodeBlockType, ExecutableType>(vm, executable, source, scriptMode, codeGenerationMode, error, evalContextType);
 
     if (unlinkedCodeBlock && Options::useCodeCache()) {
         m_sourceCode.addCache(key, SourceCodeValue(vm, unlinkedCodeBlock, m_sourceCode.age()));
 
         key.source().provider().cacheBytecode([&] {
-            return encodeCodeBlock(vm, key, unlinkedCodeBlock);
+            RefPtr<CachedBytecode> bytecode = encodeCodeBlock(vm, key, unlinkedCodeBlock);
+            dataLogLnIf(CodeCacheInternal::verbose, "BytecodeCache: [encode] ", UnlinkedCodeBlockType::info()->className, " for ", source.provider()->sourceURL(), " into ", bytecode ? bytecode->size() : 0, " bytes");
+            return bytecode;
         });
     }
 
@@ -259,11 +263,13 @@ UnlinkedFunctionExecutable* CodeCache::getUnlinkedGlobalFunctionExecutable(VM& v
 
 void CodeCache::updateCache(const UnlinkedFunctionExecutable* executable, const SourceCode& parentSource, CodeSpecializationKind kind, const UnlinkedFunctionCodeBlock* codeBlock)
 {
+    dataLogLnIf(CodeCacheInternal::verbose, "BytecodeCache: [function update] ", executable->name(), " (", kind, ") in ", parentSource.provider()->sourceURL());
     parentSource.provider()->updateCache(executable, parentSource, kind, codeBlock);
 }
 
 void CodeCache::write()
 {
+    dataLogLnIf(CodeCacheInternal::verbose, "BytecodeCache: [write] committing all in-memory cache entries to disk");
     for (auto& it : m_sourceCode)
         writeCodeBlock(it.key, it.value);
 }

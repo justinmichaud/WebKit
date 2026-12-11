@@ -82,7 +82,7 @@ public:
         return status() == Status::Evaluated;
     }
 
-    void setStatus(Status newStatus) { m_status = newStatus; }
+    void setStatus(Status);
     void setEvaluationError(VM& vm, JSValue error) { m_evaluationError.set(vm, this, error); }
     void setDFSAncestorIndex(unsigned newIndex) { m_dfsAncestorIndex = newIndex; }
 

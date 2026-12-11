@@ -156,8 +156,11 @@ private:
     UnlinkedCodeBlockType* fetchFromDiskImpl(VM& vm, const SourceCodeKey& key)
     {
         RefPtr<CachedBytecode> cachedBytecode = key.source().provider().cachedBytecode();
-        if (!cachedBytecode || !cachedBytecode->size())
+        if (!cachedBytecode || !cachedBytecode->size()) {
+            dataLogLnIf(CodeCacheInternal::verbose, "BytecodeCache: [disk miss] no cached bytecode for ", key.source().provider().sourceURL());
             return nullptr;
+        }
+        dataLogLnIf(CodeCacheInternal::verbose, "BytecodeCache: [disk lookup] decoding ", cachedBytecode->size(), " bytes for ", key.source().provider().sourceURL());
         return decodeCodeBlock<UnlinkedCodeBlockType>(vm, key, *cachedBytecode);
     }
 

@@ -1305,6 +1305,10 @@ static bool fetchScriptFromLocalFileSystem(const String& fileName, Vector<char>&
     return true;
 }
 
+namespace JSCShellInternal {
+static constexpr bool verbose = true;
+}
+
 class ShellSourceProvider final : public StringSourceProvider {
 public:
     static Ref<ShellSourceProvider> create(const String& source, const SourceOrigin& sourceOrigin, String&& sourceURL, const TextPosition& startPosition, SourceProviderSourceType sourceType)
@@ -1330,8 +1334,10 @@ public:
             return;
         BytecodeCacheError error;
         RefPtr<CachedBytecode> cachedBytecode = encodeFunctionCodeBlock(executable->vm(), codeBlock, error);
-        if (cachedBytecode && !error.isValid())
+        if (cachedBytecode && !error.isValid()) {
+            dataLogLnIf(JSCShellInternal::verbose, "BytecodeCache: [shell] queued ", cachedBytecode->size(), " byte function update for ", cachePath());
             m_cachedBytecode->addFunctionUpdate(executable, kind, *cachedBytecode);
+        }
     }
 
     void cacheBytecode(const BytecodeCacheGenerator& generator) const final
@@ -1341,8 +1347,10 @@ public:
         if (!m_cachedBytecode)
             m_cachedBytecode = CachedBytecode::create();
         auto update = generator();
-        if (update)
+        if (update) {
+            dataLogLnIf(JSCShellInternal::verbose, "BytecodeCache: [shell] queued ", update->size(), " byte global update for ", cachePath());
             m_cachedBytecode->addGlobalUpdate(*update);
+        }
     }
 
     void commitCachedBytecode() const final
@@ -1356,8 +1364,10 @@ public:
 
         String filename = cachePath();
         auto handle = FileSystem::openFile(filename, FileSystem::FileOpenMode::ReadWrite, FileSystem::FileAccessPermission::All, { FileSystem::FileLockMode::Exclusive, FileSystem::FileLockMode::Nonblocking });
-        if (!handle)
+        if (!handle) {
+            dataLogLnIf(JSCShellInternal::verbose, "BytecodeCache: [shell] could not lock ", filename, " for writing");
             return;
+        }
 
         auto fileSize = handle.size();
         if (!fileSize)
@@ -1366,11 +1376,14 @@ public:
         size_t cacheFileSize;
         if (!WTF::convertSafely(*fileSize, cacheFileSize) || cacheFileSize != m_cachedBytecode->size()) {
             // The bytecode cache has already been updated
+            dataLogLnIf(JSCShellInternal::verbose, "BytecodeCache: [shell] ", filename, " changed on disk (", *fileSize, " bytes, expected ", m_cachedBytecode->size(), "); not writing");
             return;
         }
 
         if (!handle.truncate(m_cachedBytecode->sizeForUpdate()))
             return;
+
+        dataLogLnIf(JSCShellInternal::verbose, "BytecodeCache: [shell] writing ", filename, ": ", m_cachedBytecode->size(), " -> ", m_cachedBytecode->sizeForUpdate(), " bytes");
 
         m_cachedBytecode->commitUpdates([&] (off_t offset, std::span<const uint8_t> data) {
             auto result = handle.seek(offset, FileSystem::FileSeekOrigin::Beginning);
@@ -1400,12 +1413,18 @@ private:
             return;
 
         auto handle = FileSystem::openFile(filename, FileSystem::FileOpenMode::Read, FileSystem::FileAccessPermission::All, { FileSystem::FileLockMode::Shared, FileSystem::FileLockMode::Nonblocking });
-        if (!handle)
+        if (!handle) {
+            dataLogLnIf(JSCShellInternal::verbose, "BytecodeCache: [shell] no cache file at ", filename);
             return;
+        }
 
         auto mappedFileData = handle.map(FileSystem::MappedFileMode::Private);
-        if (!mappedFileData)
+        if (!mappedFileData) {
+            dataLogLnIf(JSCShellInternal::verbose, "BytecodeCache: [shell] could not map ", filename);
             return;
+        }
+
+        dataLogLnIf(JSCShellInternal::verbose, "BytecodeCache: [shell] mapped ", mappedFileData->size(), " bytes from ", filename);
 
         m_cachedBytecode = CachedBytecode::create(WTF::move(*mappedFileData));
     }
@@ -1503,6 +1522,7 @@ JSPromise* GlobalObject::moduleLoaderFetch(JSGlobalObject* globalObject, JSModul
     Vector<uint8_t> buffer;
     if (!fetchModuleFromLocalFileSystem(moduleURL, buffer))
         RELEASE_AND_RETURN(scope, rejectWithError(createError(globalObject, makeString("Could not open file '"_s, moduleKey, "'."_s))));
+    dataLogLnIf(JSCShellInternal::verbose, "Loader [shell fetch] read ", buffer.size(), " bytes from ", moduleKey);
 
     if (attributes) {
         switch (attributes->type()) {

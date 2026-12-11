@@ -33,6 +33,9 @@
 #include "Microtask.h"
 
 namespace JSC {
+namespace ModuleRegistryEntryInternal {
+static constexpr bool verbose = true;
+}
 
 const ClassInfo ModuleRegistryEntry::s_info = { "ModuleRegistryEntry"_s, nullptr, nullptr, nullptr, CREATE_METHOD_TABLE(ModuleRegistryEntry) };
 
@@ -209,8 +212,22 @@ void ModuleRegistryEntry::setEvaluationError(JSGlobalObject* globalObject, JSVal
     setStatus(Status::EvaluationFailed);
 }
 
+static ASCIILiteral statusName(ModuleRegistryEntry::Status status)
+{
+    switch (status) {
+    case ModuleRegistryEntry::Status::New: return "New"_s;
+    case ModuleRegistryEntry::Status::Fetching: return "Fetching"_s;
+    case ModuleRegistryEntry::Status::Fetched: return "Fetched"_s;
+    case ModuleRegistryEntry::Status::FetchFailed: return "FetchFailed"_s;
+    case ModuleRegistryEntry::Status::InstantiationFailed: return "InstantiationFailed"_s;
+    case ModuleRegistryEntry::Status::EvaluationFailed: return "EvaluationFailed"_s;
+    }
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
 void ModuleRegistryEntry::setStatus(Status status)
 {
+    dataLogLnIf(ModuleRegistryEntryInternal::verbose && m_status != status, "Loader [registry] ", key(), ": ", statusName(m_status), " -> ", statusName(status));
     m_status = status;
 }
 
@@ -230,7 +247,7 @@ void ModuleRegistryEntry::provideFetch(JSGlobalObject* globalObject, JSValue mod
     RETURN_IF_EXCEPTION(scope, void());
 
     scope.release();
-    m_status = Status::Fetching;
+    setStatus(Status::Fetching);
     m_fetchPromise->fulfill(vm, moduleData);
 }
 
@@ -243,7 +260,7 @@ void ModuleRegistryEntry::fetchComplete(JSGlobalObject* globalObject, AbstractMo
     VM& vm = globalObject->vm();
     ASSERT(m_status == Status::Fetching);
     m_record.set(vm, this, record);
-    m_status = Status::Fetched;
+    setStatus(Status::Fetched);
 }
 
 } // namespace JSC

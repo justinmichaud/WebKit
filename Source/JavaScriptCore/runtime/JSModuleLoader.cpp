@@ -54,6 +54,7 @@
 namespace JSC {
 
 namespace JSModuleLoaderInternal {
+static constexpr bool verbose = true;
 static constexpr unsigned maximumResolutionFailures = 128;
 }
 
@@ -346,6 +347,8 @@ void JSModuleLoader::provideFetch(JSGlobalObject* globalObject, const Identifier
 
 JSPromise* JSModuleLoader::loadModule(JSGlobalObject* globalObject, const Identifier& specifier, RefPtr<ScriptFetchParameters> parameters, RefPtr<ScriptFetcher> scriptFetcher, OptionSet<ModuleLoadFlag> flags, const String& referrer)
 {
+    dataLogLnIf(JSModuleLoaderInternal::verbose, "Loader [load] ", specifier);
+
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -405,6 +408,7 @@ JSPromise* JSModuleLoader::linkAndEvaluateModule(JSGlobalObject* globalObject, c
         return nullptr;
     }
 
+    dataLogLnIf(JSModuleLoaderInternal::verbose, "Loader [link] ", moduleKey);
     record->link(globalObject, WTF::move(scriptFetcher));
     if (Exception* exception = scope.exception()) {
         attachErrorInfo(globalObject, scope, record, entry->key(), entry->moduleType(), ModuleFailure::Kind::Instantiation);
@@ -414,6 +418,7 @@ JSPromise* JSModuleLoader::linkAndEvaluateModule(JSGlobalObject* globalObject, c
         return nullptr;
     }
 
+    dataLogLnIf(JSModuleLoaderInternal::verbose, "Loader [evaluate graph] ", moduleKey);
     JSPromise* promise = record->evaluate(globalObject);
     RETURN_IF_EXCEPTION(scope, nullptr);
 
@@ -636,6 +641,8 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
     ModuleRegistryEntry* mapEntry = nullptr;
     const Identifier& specifier = moduleRequest.m_specifier;
     auto type = moduleRequest.type();
+
+    dataLogLnIf(JSModuleLoaderInternal::verbose, "Loader [host load imported] ", specifier, " from ", referrerKey.isNull() ? "<script>"_s : referrerKey.string());
 
     // Step 14 calls for calling "fetch a single imported module script"
     // https://html.spec.whatwg.org/multipage/webappapis.html#fetch-a-single-imported-module-script
@@ -1151,6 +1158,8 @@ JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identi
         break;
     }
 
+    dataLogLnIf(JSModuleLoaderInternal::verbose, "Loader [parse for analysis] ", moduleKey, " (", sourceCode.length(), " characters)");
+
     ParserError error;
     std::unique_ptr<ModuleProgramNode> moduleProgramNode = parseRootNode<ModuleProgramNode>(
         vm, sourceCode, ImplementationVisibility::Public, JSParserBuiltinMode::NotBuiltin,
@@ -1175,6 +1184,7 @@ JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identi
         RELEASE_AND_RETURN(scope, promise);
     }
 
+    dataLogLnIf(JSModuleLoaderInternal::verbose, "Loader [analyzed] ", moduleKey, ": ", result.value()->requestedModules().size(), " requested module(s)");
     promise->fulfill(vm, result.value());
     RELEASE_AND_RETURN(scope, promise);
 }

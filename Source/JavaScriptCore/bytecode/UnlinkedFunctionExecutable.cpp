@@ -42,6 +42,9 @@
 #include <wtf/TZoneMallocInlines.h>
 
 namespace JSC {
+namespace UnlinkedFunctionExecutableInternal {
+static constexpr bool verbose = true;
+}
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(UnlinkedFunctionExecutable::ClassElementDefinition);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(UnlinkedFunctionExecutable::RareData);
@@ -58,6 +61,7 @@ static UnlinkedFunctionCodeBlock* generateUnlinkedFunctionCodeBlock(
     JSParserBuiltinMode builtinMode = executable->isBuiltinFunction() ? JSParserBuiltinMode::Builtin : JSParserBuiltinMode::NotBuiltin;
     JSParserScriptMode scriptMode = executable->scriptMode();
     ASSERT(isFunctionParseMode(executable->parseMode()));
+    dataLogLnIf(UnlinkedFunctionExecutableInternal::verbose, "BytecodeCache: [function miss] parsing and generating ", executable->name(), " (", kind, ")");
     auto* classElementDefinitions = executable->classElementDefinitions();
     std::unique_ptr<FunctionNode> function = parse<FunctionNode>(
         vm, source, executable->name(), executable->implementationVisibility(), builtinMode, executable->lexicallyScopedFeatures(), scriptMode, executable->parseMode(), executable->functionMode(), executable->superBinding(), error, executable->constructorKind(), executable->derivedContextType(), EvalContextType::None, nullptr, classElementDefinitions);
@@ -288,6 +292,8 @@ void UnlinkedFunctionExecutable::decodeCachedCodeBlocks(VM& vm)
     int32_t cachedCodeBlockForConstructOffset = m_cachedCodeBlockForConstructOffset;
 
     DeferGC deferGC(vm);
+
+    dataLogLnIf(UnlinkedFunctionExecutableInternal::verbose, "BytecodeCache: [function decode] ", name(), cachedCodeBlockForCallOffset ? " call" : "", cachedCodeBlockForConstructOffset ? " construct" : "");
 
     // No need to clear m_unlinkedCodeBlockForCall here, since we moved the decoder out of the same slot
     if (cachedCodeBlockForCallOffset)

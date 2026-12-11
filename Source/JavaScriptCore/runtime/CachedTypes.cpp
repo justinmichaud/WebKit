@@ -55,6 +55,9 @@
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
+namespace CachedTypesInternal {
+static constexpr bool verbose = true;
+}
 
 namespace Yarr {
 enum class Flags : uint16_t;
@@ -2512,10 +2515,14 @@ protected:
 
     bool isUpToDate(Decoder& decoder) const
     {
-        if (m_cacheVersion != computeJSCBytecodeCacheVersion())
+        if (m_cacheVersion != computeJSCBytecodeCacheVersion()) {
+            dataLogLnIf(CachedTypesInternal::verbose, "BytecodeCache: [stale] cache version ", m_cacheVersion, " does not match ", computeJSCBytecodeCacheVersion());
             return false;
-        if (m_bootSessionUUID.decode(decoder) != bootSessionUUIDString())
+        }
+        if (m_bootSessionUUID.decode(decoder) != bootSessionUUIDString()) {
+            dataLogLnIf(CachedTypesInternal::verbose, "BytecodeCache: [stale] cache was written in a different boot session");
             return false;
+        }
         return true;
     }
 
@@ -2655,8 +2662,11 @@ UnlinkedCodeBlock* decodeCodeBlockImpl(VM& vm, const SourceCodeKey& key, Ref<Cac
         if (!cachedEntry->decode(decoder.get(), entry))
             return nullptr;
     }
-    if (entry.first != key)
+    if (entry.first != key) {
+        dataLogLnIf(CachedTypesInternal::verbose, "BytecodeCache: [key mismatch] cached entry for ", key.source().provider().sourceURL(), " does not match the requested source or flags");
         return nullptr;
+    }
+    dataLogLnIf(CachedTypesInternal::verbose, "BytecodeCache: [decode] ", entry.second->classInfo()->className, " for ", key.source().provider().sourceURL(), " (", cachedBytecodeSize, " bytes)");
 
     if (Options::reportBytecodeCacheDecodeTimes()) [[unlikely]] {
         MonotonicTime after = MonotonicTime::now();
