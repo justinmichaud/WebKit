@@ -215,6 +215,17 @@ using JSOrWasmInstruction = Variant<const JSInstruction*, uintptr_t /* IPIntOffs
     void setupForwardArgumentsFrame(JSGlobalObject*, CallFrame* execCaller, CallFrame* execCallee, uint32_t length);
     void setupForwardArgumentsFrameAndSetThis(JSGlobalObject*, CallFrame* execCaller, CallFrame* execCallee, JSValue thisValue, uint32_t length);
 
+#if ENABLE(ASSEMBLER)
+    // The callee saves of one RegisterAtOffsetList that unwinding copies into the VM entry record's buffer: for each,
+    // where the frame saved it and the buffer slot it goes to. Building it checks every slot once, so the copy for
+    // each frame is a plain loop of loads and stores.
+    struct CalleeSaveCopyPlan {
+        unsigned count { 0 };
+        std::array<int, NUMBER_OF_CALLEE_SAVES_REGISTERS> frameIndices { };
+        std::array<uint8_t, NUMBER_OF_CALLEE_SAVES_REGISTERS> bufferSlots { };
+    };
+#endif
+
     class UnwindFunctorBase {
     protected:
         inline UnwindFunctorBase(VM&);
@@ -226,9 +237,9 @@ using JSOrWasmInstruction = Variant<const JSInstruction*, uintptr_t /* IPIntOffs
 #if ENABLE(ASSEMBLER)
         std::span<const int8_t> m_vmCalleeSaveBufferSlotsByRegIndex;
         VMEntryRecord* m_vmEntryRecord;
-        const RegisterAtOffsetList& m_llintBaselineCalleeSaveRegisters;
+        const CalleeSaveCopyPlan& m_llintBaselineCalleeSaveCopyPlan;
 #if ENABLE(DFG_JIT)
-        const RegisterAtOffsetList& m_dfgCalleeSaveRegisters;
+        const CalleeSaveCopyPlan& m_dfgCalleeSaveCopyPlan;
 #endif
 #endif
         // Only a Debugger can be a global object's debugger, and every Debugger is in its VM's list,
@@ -237,7 +248,11 @@ using JSOrWasmInstruction = Variant<const JSInstruction*, uintptr_t /* IPIntOffs
 
     private:
 #if ENABLE(ASSEMBLER)
-        inline const RegisterAtOffsetList* calleeSaveRegistersForUnwinding(StackVisitor&) const;
+        static const CalleeSaveCopyPlan& llintBaselineCalleeSaveCopyPlan();
+#if ENABLE(DFG_JIT)
+        static const CalleeSaveCopyPlan& dfgCalleeSaveCopyPlan();
+#endif
+        NEVER_INLINE void copyCalleeSavesSlow(const RegisterAtOffsetList&, const CPURegister* frame) const;
 #endif
         NEVER_INLINE void notifyDebuggerOfUnwindingSlow(CallFrame*) const;
     };

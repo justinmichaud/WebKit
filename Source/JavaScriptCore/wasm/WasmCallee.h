@@ -306,6 +306,7 @@ public:
     void addCodeOrigin(unsigned firstInlineCSI, unsigned lastInlineCSI, const Wasm::ModuleInformation&, uint32_t functionIndex);
     bool hasInlinedFunctions() const { return !codeOrigins.isEmpty(); }
     const WasmCodeOrigin* getCodeOrigin(unsigned csi, unsigned depth, bool& isInlined) const;
+    const WasmCodeOrigin* nextCodeOrigin(unsigned csi, const WasmCodeOrigin* previous) const;
     IndexOrName getOrigin(unsigned csi, unsigned depth, bool& isInlined) const;
     IndexOrName getIndexOrName(const WasmCodeOrigin*) const;
     std::optional<CallSiteIndex> tryGetCallSiteIndex(const void*) const;

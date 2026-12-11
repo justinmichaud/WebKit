@@ -467,6 +467,19 @@ const WasmCodeOrigin* OptimizingJITCallee::getCodeOrigin(unsigned csi, unsigned 
     return nullptr;
 }
 
+// getCodeOrigin(csi, depth + 1) when previous is getCodeOrigin(csi, depth): the code origins are sorted by
+// lastInlineCSI, so every one after previous ends at or after csi, and the next to contain csi is the next to start
+// at or before it.
+const WasmCodeOrigin* OptimizingJITCallee::nextCodeOrigin(unsigned csi, const WasmCodeOrigin* previous) const
+{
+    ASSERT(previous >= codeOrigins.begin() && previous < codeOrigins.end());
+    for (auto* iter = previous + 1; iter != codeOrigins.end(); ++iter) {
+        if (iter->firstInlineCSI <= csi)
+            return iter;
+    }
+    return nullptr;
+}
+
 IndexOrName OptimizingJITCallee::getIndexOrName(const WasmCodeOrigin* codeOrigin) const
 {
     if (!codeOrigin)

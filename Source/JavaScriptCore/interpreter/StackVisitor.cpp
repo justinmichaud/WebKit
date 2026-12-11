@@ -130,6 +130,9 @@ void StackVisitor::readNativeCalleeFrame(CallFrame* callFrame)
     // Stepping from a frame OMG inlined to its caller reads the same machine frame again, one
     // inlined frame further out.
     unsigned depth = m_frame.m_callFrame == callFrame ? m_frame.m_wasmDistanceFromDeepestInlineFrame : 0;
+#if ENABLE(WEBASSEMBLY_OMGJIT)
+    const Wasm::WasmCodeOrigin* previousCodeOrigin = depth ? m_frame.m_wasmCodeOrigin : nullptr;
+#endif
 
     updatePreviousReturnPC(callFrame);
     m_frame.m_callee = callFrame->callee();
@@ -157,9 +160,19 @@ void StackVisitor::readNativeCalleeFrame(CallFrame* callFrame)
         if (!omgCallee.hasInlinedFunctions())
             return;
 
-        bool isInlined = false;
-        auto* codeOrigin = omgCallee.getCodeOrigin(m_frame.wasmCallSiteIndex().bits(), depth, isInlined);
-        if (!isInlined)
+        // The frame one further out is the next code origin of the same call site, so continue the search from
+        // the previous frame's rather than counting the matches from the start again.
+        unsigned callSiteIndex = m_frame.wasmCallSiteIndex().bits();
+        const Wasm::WasmCodeOrigin* codeOrigin;
+        if (previousCodeOrigin)
+            codeOrigin = omgCallee.nextCodeOrigin(callSiteIndex, previousCodeOrigin);
+        else {
+            bool isInlined = false;
+            codeOrigin = omgCallee.getCodeOrigin(callSiteIndex, depth, isInlined);
+            if (!isInlined)
+                codeOrigin = nullptr;
+        }
+        if (!codeOrigin)
             return;
 
         // The callerFrame just needs to be non-null to indicate that we

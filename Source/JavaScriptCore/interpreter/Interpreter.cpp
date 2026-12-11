@@ -956,6 +956,66 @@ CatchInfo::CatchInfo(const Wasm::HandlerInfo* handler, const Wasm::Callee* calle
 }
 #endif
 
+#if ENABLE(ASSEMBLER)
+static void buildCalleeSaveCopyPlan(CalleeSaveCopyPlan& plan, const RegisterAtOffsetList& calleeSaves)
+{
+    auto bufferSlots = RegisterSet::vmCalleeSaveBufferSlotsByRegIndex();
+    for (const RegisterAtOffset& entry : calleeSaves) {
+        Reg reg = entry.reg();
+        if (reg == MacroAssembler::stackPointerRegister || reg == MacroAssembler::framePointerRegister)
+            continue;
+        RELEASE_ASSERT(reg.index() < bufferSlots.size());
+        int8_t bufferSlot = bufferSlots[reg.index()];
+        RELEASE_ASSERT(bufferSlot >= 0 && static_cast<unsigned>(bufferSlot) < NUMBER_OF_CALLEE_SAVES_REGISTERS);
+        RELEASE_ASSERT(plan.count < NUMBER_OF_CALLEE_SAVES_REGISTERS);
+        plan.frameIndices[plan.count] = entry.offsetAsIndex();
+        plan.bufferSlots[plan.count] = bufferSlot;
+        ++plan.count;
+    }
+}
+
+const CalleeSaveCopyPlan& UnwindFunctorBase::llintBaselineCalleeSaveCopyPlan()
+{
+    static LazyNeverDestroyed<CalleeSaveCopyPlan> plan;
+    static std::once_flag onceKey;
+    std::call_once(onceKey, [] {
+        plan.construct();
+        buildCalleeSaveCopyPlan(plan.get(), RegisterAtOffsetList::llintBaselineCalleeSaveRegisters());
+    });
+    return plan.get();
+}
+
+#if ENABLE(DFG_JIT)
+const CalleeSaveCopyPlan& UnwindFunctorBase::dfgCalleeSaveCopyPlan()
+{
+    static LazyNeverDestroyed<CalleeSaveCopyPlan> plan;
+    static std::once_flag onceKey;
+    std::call_once(onceKey, [] {
+        plan.construct();
+        buildCalleeSaveCopyPlan(plan.get(), RegisterAtOffsetList::dfgCalleeSaveRegisters());
+    });
+    return plan.get();
+}
+#endif
+
+WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
+void UnwindFunctorBase::copyCalleeSavesSlow(const RegisterAtOffsetList& calleeSaves, const CPURegister* frame) const
+{
+    CPURegister* buffer = m_vmEntryRecord->calleeSaveRegistersBuffer;
+    auto bufferSlots = m_vmCalleeSaveBufferSlotsByRegIndex;
+    for (const RegisterAtOffset& entry : calleeSaves) {
+        Reg reg = entry.reg();
+        if (reg == MacroAssembler::stackPointerRegister || reg == MacroAssembler::framePointerRegister)
+            continue;
+        RELEASE_ASSERT(reg.index() < bufferSlots.size());
+        int8_t bufferSlot = bufferSlots[reg.index()];
+        RELEASE_ASSERT(bufferSlot >= 0);
+        buffer[bufferSlot] = frame[entry.offsetAsIndex()];
+    }
+}
+WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
+#endif
+
 void UnwindFunctorBase::notifyDebuggerOfUnwindingSlow(CallFrame* callFrame) const
 {
     JSGlobalObject* globalObject = callFrame->lexicalGlobalObject(m_vm);

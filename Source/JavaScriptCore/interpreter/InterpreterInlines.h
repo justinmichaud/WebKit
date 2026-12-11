@@ -179,70 +179,57 @@ inline UnwindFunctorBase::UnwindFunctorBase(VM& vm)
 #if ENABLE(ASSEMBLER)
     , m_vmCalleeSaveBufferSlotsByRegIndex(RegisterSet::vmCalleeSaveBufferSlotsByRegIndex())
     , m_vmEntryRecord(vm.topEntryFrame ? vmEntryRecord(vm.topEntryFrame) : nullptr)
-    , m_llintBaselineCalleeSaveRegisters(RegisterAtOffsetList::llintBaselineCalleeSaveRegisters())
+    , m_llintBaselineCalleeSaveCopyPlan(llintBaselineCalleeSaveCopyPlan())
 #if ENABLE(DFG_JIT)
-    , m_dfgCalleeSaveRegisters(RegisterAtOffsetList::dfgCalleeSaveRegisters())
+    , m_dfgCalleeSaveCopyPlan(dfgCalleeSaveCopyPlan())
 #endif
 #endif
     , m_hasDebuggers(vm.hasDebuggers())
 {
 }
 
-#if ENABLE(ASSEMBLER)
-ALWAYS_INLINE const RegisterAtOffsetList* UnwindFunctorBase::calleeSaveRegistersForUnwinding(StackVisitor& visitor) const
-{
-    if (!NUMBER_OF_CALLEE_SAVES_REGISTERS)
-        return nullptr;
-
-    if (visitor->isInlinedDFGFrame())
-        return nullptr;
-
-    if (visitor->isNativeCalleeFrame()) [[unlikely]]
-        return visitor->nativeCalleeSaveRegistersForUnwinding();
-
-    CodeBlock* codeBlock = visitor->codeBlock();
-    if (!codeBlock)
-        return nullptr;
-
-    // This is JITCode::calleeSaveRegisters() with the lists looked up once per unwinding, and without the
-    // RefPtr<JITCode> that CodeBlock::jitCode() returns, whose reference count is two atomic operations.
-    switch (codeBlock->jitType()) {
-#if ENABLE(FTL_JIT)
-    case JITType::FTLJIT:
-        return codeBlock->jitCode()->calleeSaveRegisters();
-#endif
-#if ENABLE(DFG_JIT)
-    case JITType::DFGJIT:
-        return &m_dfgCalleeSaveRegisters;
-#endif
-    default:
-        return &m_llintBaselineCalleeSaveRegisters;
-    }
-}
-#endif
-
 ALWAYS_INLINE void UnwindFunctorBase::copyCalleeSavesToEntryFrameCalleeSavesBuffer(StackVisitor& visitor) const
 {
 #if ENABLE(ASSEMBLER)
-    const RegisterAtOffsetList* currentCalleeSaves = calleeSaveRegistersForUnwinding(visitor);
-    if (!currentCalleeSaves)
+    if (!NUMBER_OF_CALLEE_SAVES_REGISTERS)
         return;
 
-    // Read everything the loop needs up front: the stores into the buffer could alias any of it.
+    if (visitor->isInlinedDFGFrame())
+        return;
+
     const CPURegister* frame = reinterpret_cast<const CPURegister*>(visitor->callFrame()->registers());
-    CPURegister* buffer = m_vmEntryRecord->calleeSaveRegistersBuffer;
-    const int8_t* bufferSlots = m_vmCalleeSaveBufferSlotsByRegIndex.data();
-    size_t bufferSlotCount = m_vmCalleeSaveBufferSlotsByRegIndex.size();
-    for (const RegisterAtOffset& currentEntry : *currentCalleeSaves) {
-        Reg reg = currentEntry.reg();
-        if (reg == MacroAssembler::stackPointerRegister || reg == MacroAssembler::framePointerRegister)
-            continue;
-        unsigned regIndex = reg.index();
-        RELEASE_ASSERT(regIndex < bufferSlotCount);
-        int8_t bufferSlot = bufferSlots[regIndex];
-        RELEASE_ASSERT(bufferSlot >= 0);
-        buffer[bufferSlot] = frame[currentEntry.offsetAsIndex()];
+    if (visitor->isNativeCalleeFrame()) [[unlikely]] {
+        if (const RegisterAtOffsetList* calleeSaves = visitor->nativeCalleeSaveRegistersForUnwinding())
+            copyCalleeSavesSlow(*calleeSaves, frame);
+        return;
     }
+
+    CodeBlock* codeBlock = visitor->codeBlock();
+    if (!codeBlock)
+        return;
+
+    // This is JITCode::calleeSaveRegisters() with the lists turned into copy plans once, and without the
+    // RefPtr<JITCode> that CodeBlock::jitCode() returns, whose reference count is two atomic operations.
+    const CalleeSaveCopyPlan* plan;
+    switch (codeBlock->jitType()) {
+#if ENABLE(FTL_JIT)
+    case JITType::FTLJIT:
+        copyCalleeSavesSlow(*codeBlock->jitCode()->calleeSaveRegisters(), frame);
+        return;
+#endif
+#if ENABLE(DFG_JIT)
+    case JITType::DFGJIT:
+        plan = &m_dfgCalleeSaveCopyPlan;
+        break;
+#endif
+    default:
+        plan = &m_llintBaselineCalleeSaveCopyPlan;
+        break;
+    }
+
+    CPURegister* buffer = m_vmEntryRecord->calleeSaveRegistersBuffer;
+    for (unsigned i = 0; i < plan->count; ++i)
+        buffer[plan->bufferSlots[i]] = frame[plan->frameIndices[i]];
 #else
     UNUSED_PARAM(visitor);
 #endif
