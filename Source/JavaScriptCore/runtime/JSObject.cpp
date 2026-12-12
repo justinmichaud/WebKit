@@ -2670,6 +2670,8 @@ JSValue JSObject::toPrimitive(JSGlobalObject* globalObject, PreferredPrimitiveTy
 
 bool JSObject::getOwnStaticPropertySlot(VM& vm, PropertyName propertyName, PropertySlot& slot)
 {
+    if (staticPropertiesReified())
+        return false;
     for (auto* info = classInfo(); info; info = info->parentClass) {
         if (auto* table = info->staticPropHashTable) {
             if (getStaticPropertySlotFromTable(vm, table->classForThis, *table, this, propertyName, slot))

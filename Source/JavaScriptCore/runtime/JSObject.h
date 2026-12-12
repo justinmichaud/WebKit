@@ -1125,7 +1125,9 @@ ALWAYS_INLINE bool JSObject::getOwnNonIndexPropertySlot(VM& vm, Structure* struc
     unsigned attributes;
     PropertyOffset offset = structure->get(vm, propertyName, attributes);
     if (!isValidOffset(offset)) {
-        if (!TypeInfo::hasStaticPropertyTable(inlineTypeFlags()))
+        // A class that reifies its static tables at creation, like Object.prototype at the end of almost every
+        // prototype chain, has nothing left in them, so check that here instead of walking its class chain.
+        if (!TypeInfo::hasStaticPropertyTable(inlineTypeFlags()) || structure->staticPropertiesReified())
             return false;
         return getOwnStaticPropertySlot(vm, propertyName, slot);
     }
