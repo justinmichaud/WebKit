@@ -135,7 +135,7 @@ static JSValue createArrayPrototypeValues(VM&, JSObject* object)
 
 namespace JSC {
 
-const ClassInfo ArrayPrototype::s_info = { "Array"_s, &JSArray::s_info, &arrayPrototypeTable, nullptr, CREATE_METHOD_TABLE(ArrayPrototype) };
+const ClassInfo ArrayPrototype::s_info = { "Array"_s, &JSArray::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(ArrayPrototype) };
 
 // ------------------------------ ArrayPrototype ----------------------------
 
@@ -158,7 +158,7 @@ void ArrayPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
     Base::finishCreation(vm);
     ASSERT(inherits(info()));
 
-    JSC_REIFY_STATIC_PROPERTIES_EAGERLY();
+    JSC_REIFY_STATIC_PROPERTIES_EAGERLY(arrayPrototypeTable);
     putDirectWithoutTransition(vm, Identifiers::iteratorSymbol(), ensureStaticPropertyWithoutTransition(vm, *this, Identifiers::valuesAtom()), static_cast<unsigned>(PropertyAttribute::DontEnum));
 
     // Builtins use the same functions through private names.

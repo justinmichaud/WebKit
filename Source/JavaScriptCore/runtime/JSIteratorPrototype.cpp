@@ -78,7 +78,7 @@ static JSC_DECLARE_COMPILE_TIME_HOST_FUNCTION(iteratorProtoFuncJoin);
 
 namespace JSC {
 
-const ClassInfo JSIteratorPrototype::s_info = { "Iterator"_s, &Base::s_info, &jsIteratorPrototypeTable, nullptr, CREATE_METHOD_TABLE(JSIteratorPrototype) };
+const ClassInfo JSIteratorPrototype::s_info = { "Iterator"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(JSIteratorPrototype) };
 
 void JSIteratorPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
 {
@@ -96,7 +96,7 @@ void JSIteratorPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
     JSC_COMPILE_TIME_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::forEachAtom(), iteratorProtoFuncForEach, static_cast<unsigned>(PropertyAttribute::DontEnum));
     // some, every, find, reduce, map, filter, take, drop, and flatMap:
     // https://tc39.es/proposal-iterator-helpers/#sec-iteratorprototype.some
-    JSC_REIFY_STATIC_PROPERTIES_EAGERLY();
+    JSC_REIFY_STATIC_PROPERTIES_EAGERLY(jsIteratorPrototypeTable);
 
     if (Options::useIteratorChunking()) {
         // https://tc39.es/proposal-iterator-chunking/#sec-iterator.prototype.chunks

@@ -57,7 +57,7 @@ static JSC_DECLARE_HOST_FUNCTION(protoFuncWeakMapGetOrInsertComputed);
 
 namespace JSC {
 
-const ClassInfo WeakMapPrototype::s_info = { "WeakMap"_s, &Base::s_info, &weakMapPrototypeTable, nullptr, CREATE_METHOD_TABLE(WeakMapPrototype) };
+const ClassInfo WeakMapPrototype::s_info = { "WeakMap"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(WeakMapPrototype) };
 
 void WeakMapPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
 {
@@ -65,7 +65,7 @@ void WeakMapPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
     ASSERT(inherits(info()));
 
     UNUSED_PARAM(globalObject);
-    JSC_REIFY_STATIC_PROPERTIES_EAGERLY();
+    JSC_REIFY_STATIC_PROPERTIES_EAGERLY(weakMapPrototypeTable);
     JSC_TO_STRING_TAG_WITHOUT_TRANSITION();
 }
 

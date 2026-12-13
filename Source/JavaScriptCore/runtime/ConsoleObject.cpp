@@ -112,7 +112,7 @@ static JSC_DECLARE_HOST_FUNCTION(consoleProtoFuncScreenshot);
 
 namespace JSC {
 
-const ClassInfo ConsoleObject::s_info = { "console"_s, &Base::s_info, &consoleTable, nullptr, CREATE_METHOD_TABLE(ConsoleObject) };
+const ClassInfo ConsoleObject::s_info = { "console"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(ConsoleObject) };
 
 
 ConsoleObject::ConsoleObject(VM& vm, Structure* structure)
@@ -129,7 +129,7 @@ void ConsoleObject::finishCreation(VM& vm, JSGlobalObject* globalObject)
     // and all have a length of 0. This may change if Console is standardized.
 
     UNUSED_PARAM(globalObject);
-    JSC_REIFY_STATIC_PROPERTIES_EAGERLY();
+    JSC_REIFY_STATIC_PROPERTIES_EAGERLY(consoleTable);
 
     JSC_TO_STRING_TAG_WITHOUT_TRANSITION();
 }

@@ -91,7 +91,7 @@ static JSC_DECLARE_COMPILE_TIME_HOST_FUNCTION(regExpProtoFuncSplit);
 
 namespace JSC {
 
-const ClassInfo RegExpPrototype::s_info = { "Object"_s, &Base::s_info, &regExpPrototypeTable, nullptr, CREATE_METHOD_TABLE(RegExpPrototype) };
+const ClassInfo RegExpPrototype::s_info = { "Object"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(RegExpPrototype) };
 
 
 RegExpPrototype::RegExpPrototype(VM& vm, Structure* structure)
@@ -103,7 +103,7 @@ void RegExpPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
 {
     Base::finishCreation(vm);
     ASSERT(inherits(info()));
-    JSC_REIFY_STATIC_PROPERTIES_EAGERLY();
+    JSC_REIFY_STATIC_PROPERTIES_EAGERLY(regExpPrototypeTable);
     JSC_COMPILE_TIME_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::matchSymbol(), regExpProtoFuncMatch, static_cast<unsigned>(PropertyAttribute::DontEnum));
     JSC_COMPILE_TIME_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::matchAllSymbol(), regExpProtoFuncMatchAll, static_cast<unsigned>(PropertyAttribute::DontEnum));
     JSC_COMPILE_TIME_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::replaceSymbol(), regExpProtoFuncReplace, static_cast<unsigned>(PropertyAttribute::DontEnum));

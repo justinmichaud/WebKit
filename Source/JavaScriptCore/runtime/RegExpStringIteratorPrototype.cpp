@@ -46,7 +46,7 @@ static JSC_DECLARE_HOST_FUNCTION(regExpStringIteratorPrototypeFuncNext);
 
 namespace JSC {
 
-const ClassInfo RegExpStringIteratorPrototype::s_info = { "RegExp String Iterator"_s, &Base::s_info, &regExpStringIteratorPrototypeTable, nullptr, CREATE_METHOD_TABLE(RegExpStringIteratorPrototype) };
+const ClassInfo RegExpStringIteratorPrototype::s_info = { "RegExp String Iterator"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(RegExpStringIteratorPrototype) };
 
 
 void RegExpStringIteratorPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
@@ -54,7 +54,7 @@ void RegExpStringIteratorPrototype::finishCreation(VM& vm, JSGlobalObject* globa
     Base::finishCreation(vm);
     ASSERT(inherits(info()));
     UNUSED_PARAM(globalObject);
-    JSC_REIFY_STATIC_PROPERTIES_EAGERLY();
+    JSC_REIFY_STATIC_PROPERTIES_EAGERLY(regExpStringIteratorPrototypeTable);
     JSC_TO_STRING_TAG_WITHOUT_TRANSITION();
 }
 

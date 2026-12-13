@@ -50,7 +50,7 @@ static JSC_DECLARE_HOST_FUNCTION(protoFuncWeakSetHas);
 
 namespace JSC {
 
-const ClassInfo WeakSetPrototype::s_info = { "WeakSet"_s, &Base::s_info, &weakSetPrototypeTable, nullptr, CREATE_METHOD_TABLE(WeakSetPrototype) };
+const ClassInfo WeakSetPrototype::s_info = { "WeakSet"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(WeakSetPrototype) };
 
 void WeakSetPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
 {
@@ -58,7 +58,7 @@ void WeakSetPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
     ASSERT(inherits(info()));
 
     UNUSED_PARAM(globalObject);
-    JSC_REIFY_STATIC_PROPERTIES_EAGERLY();
+    JSC_REIFY_STATIC_PROPERTIES_EAGERLY(weakSetPrototypeTable);
 
     JSC_TO_STRING_TAG_WITHOUT_TRANSITION();
 }

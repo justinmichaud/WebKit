@@ -47,7 +47,7 @@ static JSC_DECLARE_HOST_FUNCTION(errorConstructorIsError);
 
 namespace JSC {
 
-const ClassInfo ErrorConstructor::s_info = { "Function"_s, &Base::s_info, &errorConstructorTable, nullptr, CREATE_METHOD_TABLE(ErrorConstructor) };
+const ClassInfo ErrorConstructor::s_info = { "Function"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(ErrorConstructor) };
 
 ErrorConstructor::ErrorConstructor(VM& vm, Structure* structure)
     : InternalFunction(vm, structure, callErrorConstructor, constructErrorConstructor)
@@ -61,7 +61,7 @@ void ErrorConstructor::finishCreation(VM& vm, ErrorPrototype* errorPrototype)
     putDirectWithoutTransition(vm, Identifiers::prototypeAtom(), errorPrototype, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
     putDirectWithoutTransition(vm, Identifiers::stackTraceLimitAtom(), jsNumber(Options::defaultErrorStackTraceLimit()), static_cast<unsigned>(PropertyAttribute::None));
 
-    JSC_REIFY_STATIC_PROPERTIES_EAGERLY();
+    JSC_REIFY_STATIC_PROPERTIES_EAGERLY(errorConstructorTable);
 }
 
 // ECMA 15.9.3

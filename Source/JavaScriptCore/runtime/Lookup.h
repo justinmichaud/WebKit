@@ -611,8 +611,8 @@ inline void putDirectStaticPropertyAliasWithoutTransition(VM& vm, JSObject& this
         thisObject.putDirectWithoutTransition(vm, propertyName, value, attributes);
 }
 
-// Reifies every entry of a table during the object's creation, without structure transitions. For a table that is one of
-// the object's class's static tables, JSObject::reifyAllStaticPropertiesWithoutTransition also marks them reified.
+// Reifies every entry of a table during the object's creation, without structure transitions. Like
+// JSObject::reifyStaticTableWithoutTransition, it is for a table that is not registered in the class's ClassInfo.
 inline void reifyStaticPropertiesWithoutTransition(VM& vm, const ClassInfo* classInfo, std::span<const HashTableValue> table, JSObject& thisObj)
 {
     for (auto& value : table) {

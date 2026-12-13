@@ -117,7 +117,7 @@ static JSC_DECLARE_HOST_FUNCTION(mathProtoFuncSumPrecise);
 
 namespace JSC {
 
-const ClassInfo MathObject::s_info = { "Math"_s, &Base::s_info, &mathTable, nullptr, CREATE_METHOD_TABLE(MathObject) };
+const ClassInfo MathObject::s_info = { "Math"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(MathObject) };
 
 
 MathObject::MathObject(VM& vm, Structure* structure)
@@ -141,7 +141,7 @@ void MathObject::finishCreation(VM& vm, JSGlobalObject* globalObject)
     JSC_TO_STRING_TAG_WITHOUT_TRANSITION();
 
     UNUSED_PARAM(globalObject);
-    JSC_REIFY_STATIC_PROPERTIES_EAGERLY();
+    JSC_REIFY_STATIC_PROPERTIES_EAGERLY(mathTable);
 }
 
 // ------------------------------ Functions --------------------------------

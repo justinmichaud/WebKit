@@ -556,10 +556,10 @@ public:
 
     bool staticPropertiesReified() { return structure()->staticPropertiesReified(); }
     void reifyAllStaticProperties(JSGlobalObject*);
-    // Reifies every property of the class's static hash tables now, during creation, and marks them reified, so the
-    // tables are never consulted again. A class whose finishCreation does not call this has lazy static properties:
-    // each is reified on its first use.
-    JS_EXPORT_PRIVATE void reifyAllStaticPropertiesWithoutTransition(VM&);
+    // Puts every property of a static hash table now, during creation, as putDirectWithoutTransition would. The table
+    // must not be one of the class's static tables: a class that reifies its table eagerly does not register it in its
+    // ClassInfo, so lookups and structures of its instances are those of an object whose properties were put directly.
+    JS_EXPORT_PRIVATE void reifyStaticTableWithoutTransition(VM&, const HashTable&);
 
     JS_EXPORT_PRIVATE Butterfly* allocateMoreOutOfLineStorage(VM&, size_t oldSize, size_t newSize);
 
@@ -1125,9 +1125,7 @@ ALWAYS_INLINE bool JSObject::getOwnNonIndexPropertySlot(VM& vm, Structure* struc
     unsigned attributes;
     PropertyOffset offset = structure->get(vm, propertyName, attributes);
     if (!isValidOffset(offset)) {
-        // A class that reifies its static tables at creation, like Object.prototype at the end of almost every
-        // prototype chain, has nothing left in them, so check that here instead of walking its class chain.
-        if (!TypeInfo::hasStaticPropertyTable(inlineTypeFlags()) || structure->staticPropertiesReified())
+        if (!TypeInfo::hasStaticPropertyTable(inlineTypeFlags()))
             return false;
         return getOwnStaticPropertySlot(vm, propertyName, slot);
     }
@@ -1365,10 +1363,11 @@ bool setterThatIgnoresPrototypeProperties(JSGlobalObject*, JSValue thisValue, JS
 #define JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(jsName, cppName, attributes, length, implementationVisibility) \
     JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(jsName, cppName, (attributes), (length), (implementationVisibility), JSC::NoIntrinsic)
 
-// Reifies the class's static hash table now, during creation. Remove the call to make the class's static properties lazy.
+// Reifies the class's static hash table now, during creation. To make the class's static properties lazy instead, remove
+// the call, register the table in the class's ClassInfo and add HasStaticPropertyTable to its StructureFlags.
 // Must come before anything that refers to a table entry, such as a private alias of one.
-#define JSC_REIFY_STATIC_PROPERTIES_EAGERLY() \
-    reifyAllStaticPropertiesWithoutTransition(vm)
+#define JSC_REIFY_STATIC_PROPERTIES_EAGERLY(table) \
+    reifyStaticTableWithoutTransition(vm, (table))
 
 // As above, for a CompileTimeHostFunction: length, intrinsic, and the rest come from its entry in
 // JSC_FOR_EACH_COMPILE_TIME_HOST_FUNCTION, and jsName must be its name.

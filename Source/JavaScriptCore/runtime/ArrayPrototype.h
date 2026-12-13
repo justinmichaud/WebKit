@@ -28,7 +28,6 @@ namespace JSC {
 class ArrayPrototype final : public JSArray {
 public:
     using Base = JSArray;
-    static constexpr unsigned StructureFlags = Base::StructureFlags | HasStaticPropertyTable;
 
     enum class SpeciesWatchpointStatus {
         Uninitialized,

@@ -87,14 +87,14 @@ static JSValue createSetPrototypeValues(VM&, JSObject* object)
 
 namespace JSC {
 
-const ClassInfo SetPrototype::s_info = { "Set"_s, &Base::s_info, &setPrototypeTable, nullptr, CREATE_METHOD_TABLE(SetPrototype) };
+const ClassInfo SetPrototype::s_info = { "Set"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(SetPrototype) };
 
 void SetPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
 {
     Base::finishCreation(vm);
     ASSERT(inherits(info()));
 
-    JSC_REIFY_STATIC_PROPERTIES_EAGERLY();
+    JSC_REIFY_STATIC_PROPERTIES_EAGERLY(setPrototypeTable);
 
     // Builtins use the same functions through private names.
     putDirectStaticPropertyAliasWithoutTransition(vm, *this, Identifiers::addAtom(), Identifiers::addPrivateName(), static_cast<unsigned>(PropertyAttribute::DontEnum));

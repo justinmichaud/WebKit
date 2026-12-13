@@ -32,7 +32,7 @@ namespace JSC {
 class ProxyConstructor final : public InternalFunction {
 public:
     typedef InternalFunction Base;
-    static constexpr unsigned StructureFlags = Base::StructureFlags | HasStaticPropertyTable;
+    static constexpr unsigned StructureFlags = Base::StructureFlags;
 
     static ProxyConstructor* create(VM&, Structure*);
 

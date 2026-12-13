@@ -27,7 +27,7 @@ namespace JSC {
 class ObjectPrototype final : public JSNonFinalObject {
 public:
     using Base = JSNonFinalObject;
-    static constexpr unsigned StructureFlags = Base::StructureFlags | IsImmutablePrototypeExoticObject | HasStaticPropertyTable;
+    static constexpr unsigned StructureFlags = Base::StructureFlags | IsImmutablePrototypeExoticObject;
 
     template<typename CellType, SubspaceAccess>
     static GCClient::IsoSubspace* subspaceFor(VM& vm)

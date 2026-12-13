@@ -36,7 +36,6 @@ JSC_DECLARE_HOST_FUNCTION(protoFuncWeakMapSet);
 class WeakMapPrototype final : public JSNonFinalObject {
 public:
     using Base = JSNonFinalObject;
-    static constexpr unsigned StructureFlags = Base::StructureFlags | HasStaticPropertyTable;
 
     template<typename CellType, SubspaceAccess>
     static GCClient::IsoSubspace* subspaceFor(VM& vm)

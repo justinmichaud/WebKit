@@ -78,14 +78,14 @@ static JSValue createMapPrototypeEntries(VM&, JSObject* object)
 
 namespace JSC {
 
-const ClassInfo MapPrototype::s_info = { "Map"_s, &Base::s_info, &mapPrototypeTable, nullptr, CREATE_METHOD_TABLE(MapPrototype) };
+const ClassInfo MapPrototype::s_info = { "Map"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(MapPrototype) };
     
 void MapPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
 {
     Base::finishCreation(vm);
     ASSERT(inherits(info()));
 
-    JSC_REIFY_STATIC_PROPERTIES_EAGERLY();
+    JSC_REIFY_STATIC_PROPERTIES_EAGERLY(mapPrototypeTable);
 
     // Builtins use the same functions through private names.
     putDirectStaticPropertyAliasWithoutTransition(vm, *this, Identifiers::clearAtom(), Identifiers::clearPrivateName(), static_cast<unsigned>(PropertyAttribute::DontEnum));

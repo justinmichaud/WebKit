@@ -85,7 +85,7 @@ static JSC_DECLARE_HOST_FUNCTION(atomicsFuncPause);
 
 namespace JSC {
 
-const ClassInfo AtomicsObject::s_info = { "Atomics"_s, &Base::s_info, &atomicsTable, nullptr, CREATE_METHOD_TABLE(AtomicsObject) };
+const ClassInfo AtomicsObject::s_info = { "Atomics"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(AtomicsObject) };
 
 
 AtomicsObject::AtomicsObject(VM& vm, Structure* structure)
@@ -110,7 +110,7 @@ void AtomicsObject::finishCreation(VM& vm, JSGlobalObject* globalObject)
     Base::finishCreation(vm);
     ASSERT(inherits(info()));
     
-    JSC_REIFY_STATIC_PROPERTIES_EAGERLY();
+    JSC_REIFY_STATIC_PROPERTIES_EAGERLY(atomicsTable);
 
     if (vm.vmType == VM::VMType::Default)
         JSC_COMPILE_TIME_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::waitAsyncAtom(), atomicsFuncWaitAsync, static_cast<unsigned>(PropertyAttribute::DontEnum));

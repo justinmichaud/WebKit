@@ -47,7 +47,7 @@ static JSC_DECLARE_HOST_FUNCTION(stringIteratorProtoFuncNext);
 
 namespace JSC {
 
-const ClassInfo StringIteratorPrototype::s_info = { "String Iterator"_s, &Base::s_info, &stringIteratorPrototypeTable, nullptr, CREATE_METHOD_TABLE(StringIteratorPrototype) };
+const ClassInfo StringIteratorPrototype::s_info = { "String Iterator"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(StringIteratorPrototype) };
 
 
 void StringIteratorPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
@@ -55,7 +55,7 @@ void StringIteratorPrototype::finishCreation(VM& vm, JSGlobalObject* globalObjec
     Base::finishCreation(vm);
     ASSERT(inherits(info()));
     UNUSED_PARAM(globalObject);
-    JSC_REIFY_STATIC_PROPERTIES_EAGERLY();
+    JSC_REIFY_STATIC_PROPERTIES_EAGERLY(stringIteratorPrototypeTable);
     JSC_TO_STRING_TAG_WITHOUT_TRANSITION();
 }
 

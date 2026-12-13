@@ -92,7 +92,7 @@ JSC_DECLARE_COMPILE_TIME_HOST_FUNCTION_FOR(typedArrayViewProtoGetterFuncBufferWi
 
 namespace JSC {
 
-const ClassInfo JSTypedArrayViewPrototype::s_info = { "Prototype"_s, &JSTypedArrayViewPrototype::Base::s_info, &typedArrayPrototypeTable, nullptr, CREATE_METHOD_TABLE(JSTypedArrayViewPrototype) };
+const ClassInfo JSTypedArrayViewPrototype::s_info = { "Prototype"_s, &JSTypedArrayViewPrototype::Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(JSTypedArrayViewPrototype) };
 
 JSC_DEFINE_COMPILE_TIME_HOST_FUNCTION(typedArrayViewPrivateFuncIsTypedArrayView, (JSGlobalObject*, CallFrame* callFrame))
 {
@@ -228,7 +228,7 @@ void JSTypedArrayViewPrototype::finishCreation(VM& vm, JSGlobalObject* globalObj
 
     ASSERT(inherits(info()));
 
-    JSC_REIFY_STATIC_PROPERTIES_EAGERLY();
+    JSC_REIFY_STATIC_PROPERTIES_EAGERLY(typedArrayPrototypeTable);
 
     // FIXME: Enable TypedArrayBufferIntrinsic for WebCoreTypedArrayController too.
     putDirectNativeAccessorWithoutTransition(vm, globalObject, Identifiers::bufferAtom(), protect(vm.m_typedArrayController)->isWrapperCachedInArrayBuffer() ? typedArrayViewProtoGetterFuncBufferWithIntrinsic : typedArrayViewProtoGetterFuncBufferWithoutIntrinsic, PropertyAttribute::DontEnum | PropertyAttribute::ReadOnly);

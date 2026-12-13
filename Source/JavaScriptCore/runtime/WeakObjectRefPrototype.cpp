@@ -45,7 +45,7 @@ static JSC_DECLARE_HOST_FUNCTION(protoFuncWeakRefDeref);
 
 namespace JSC {
 
-const ClassInfo WeakObjectRefPrototype::s_info = { "WeakRef"_s, &Base::s_info, &weakObjectRefPrototypeTable, nullptr, CREATE_METHOD_TABLE(WeakObjectRefPrototype) };
+const ClassInfo WeakObjectRefPrototype::s_info = { "WeakRef"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(WeakObjectRefPrototype) };
 
 void WeakObjectRefPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
 {
@@ -54,7 +54,7 @@ void WeakObjectRefPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject
 
     UNUSED_PARAM(globalObject);
     // FIXME: It wouldn't be hard to make deref an intrinsic.
-    JSC_REIFY_STATIC_PROPERTIES_EAGERLY();
+    JSC_REIFY_STATIC_PROPERTIES_EAGERLY(weakObjectRefPrototypeTable);
 
     JSC_TO_STRING_TAG_WITHOUT_TRANSITION();
 }

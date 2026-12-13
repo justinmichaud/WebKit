@@ -2670,8 +2670,6 @@ JSValue JSObject::toPrimitive(JSGlobalObject* globalObject, PreferredPrimitiveTy
 
 bool JSObject::getOwnStaticPropertySlot(VM& vm, PropertyName propertyName, PropertySlot& slot)
 {
-    if (staticPropertiesReified())
-        return false;
     for (auto* info = classInfo(); info; info = info->parentClass) {
         if (auto* table = info->staticPropHashTable) {
             if (getStaticPropertySlotFromTable(vm, table->classForThis, *table, this, propertyName, slot))
@@ -3010,36 +3008,32 @@ bool JSObject::isExtensible(JSObject* obj, JSGlobalObject*)
     return obj->isStructureExtensible();
 }
 
-void JSObject::reifyAllStaticPropertiesWithoutTransition(VM& vm)
+void JSObject::reifyStaticTableWithoutTransition(VM& vm, const HashTable& hashTable)
 {
-    ASSERT(!staticPropertiesReified());
-    ASSERT(TypeInfo::hasStaticPropertyTable(inlineTypeFlags()));
+#if ASSERT_ENABLED
+    // A table in the ClassInfo would give the structure HasStaticPropertyTable, and every lookup that misses on this
+    // object would walk the class's tables, although they hold nothing that is not already reified.
+    for (const ClassInfo* info = classInfo(); info; info = info->parentClass)
+        ASSERT(info->staticPropHashTable != &hashTable);
+#endif
 
-    for (const ClassInfo* info = classInfo(); info; info = info->parentClass) {
-        const HashTable* hashTable = info->staticPropHashTable;
-        if (!hashTable)
+    auto table = hashTable.valuesSpan();
+    for (auto& value : table) {
+        if (value.m_key.isNull())
             continue;
-
-        auto table = hashTable->valuesSpan();
-        for (auto& value : table) {
-            if (value.m_key.isNull())
-                continue;
-            unsigned attributes = value.attributes();
-            if ((attributes & PropertyAttribute::Function) && !(attributes & (PropertyAttribute::Builtin | PropertyAttribute::DOMJITFunction))) {
-                // Most rows are plain functions, whose executable is named with the key's atom, so one lookup serves both.
-                NativeExecutable* executable = vm.getHostFunction(table, value);
-                Identifier key = Identifier::fromString(vm, executable->name());
-                ASSERT(!isValidOffset(structure()->get(vm, key)));
-                putDirectWithoutTransition(vm, key, JSFunction::create(vm, realm(), executable), attributesForStructure(attributes));
-                continue;
-            }
-            Identifier key = Identifier::fromString(vm, vm.staticHashTableKey(table, value));
+        unsigned attributes = value.attributes();
+        if ((attributes & PropertyAttribute::Function) && !(attributes & (PropertyAttribute::Builtin | PropertyAttribute::DOMJITFunction))) {
+            // Most rows are plain functions, whose executable is named with the key's atom, so one lookup serves both.
+            NativeExecutable* executable = vm.getHostFunction(table, value);
+            Identifier key = Identifier::fromString(vm, executable->name());
             ASSERT(!isValidOffset(structure()->get(vm, key)));
-            reifyStaticProperty<StaticPropertyReifyMode::WithoutTransition>(vm, hashTable->classForThis, table, key, value, *this);
+            putDirectWithoutTransition(vm, key, JSFunction::create(vm, realm(), executable), attributesForStructure(attributes));
+            continue;
         }
+        Identifier key = Identifier::fromString(vm, vm.staticHashTableKey(table, value));
+        ASSERT(!isValidOffset(structure()->get(vm, key)));
+        reifyStaticProperty<StaticPropertyReifyMode::WithoutTransition>(vm, hashTable.classForThis, table, key, value, *this);
     }
-
-    structure()->setStaticPropertiesReified(true);
 }
 
 void JSObject::reifyAllStaticProperties(JSGlobalObject* globalObject)

@@ -46,7 +46,7 @@ static JSC_DECLARE_HOST_FUNCTION(mapIteratorProtoFuncNext);
 
 namespace JSC {
 
-const ClassInfo MapIteratorPrototype::s_info = { "Map Iterator"_s, &Base::s_info, &mapIteratorPrototypeTable, nullptr, CREATE_METHOD_TABLE(MapIteratorPrototype) };
+const ClassInfo MapIteratorPrototype::s_info = { "Map Iterator"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(MapIteratorPrototype) };
 
 
 void MapIteratorPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
@@ -55,7 +55,7 @@ void MapIteratorPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
     ASSERT(inherits(info()));
 
     UNUSED_PARAM(globalObject);
-    JSC_REIFY_STATIC_PROPERTIES_EAGERLY();
+    JSC_REIFY_STATIC_PROPERTIES_EAGERLY(mapIteratorPrototypeTable);
     JSC_TO_STRING_TAG_WITHOUT_TRANSITION();
 }
 

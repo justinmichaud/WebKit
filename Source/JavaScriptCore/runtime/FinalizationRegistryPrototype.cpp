@@ -49,7 +49,7 @@ static JSC_DECLARE_HOST_FUNCTION(protoFuncFinalizationRegistryUnregister);
 
 namespace JSC {
 
-const ClassInfo FinalizationRegistryPrototype::s_info = { "FinalizationRegistry"_s, &Base::s_info, &finalizationRegistryPrototypeTable, nullptr, CREATE_METHOD_TABLE(FinalizationRegistryPrototype) };
+const ClassInfo FinalizationRegistryPrototype::s_info = { "FinalizationRegistry"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(FinalizationRegistryPrototype) };
 
 void FinalizationRegistryPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
 {
@@ -57,7 +57,7 @@ void FinalizationRegistryPrototype::finishCreation(VM& vm, JSGlobalObject* globa
     ASSERT(inherits(info()));
 
     UNUSED_PARAM(globalObject);
-    JSC_REIFY_STATIC_PROPERTIES_EAGERLY();
+    JSC_REIFY_STATIC_PROPERTIES_EAGERLY(finalizationRegistryPrototypeTable);
     JSC_TO_STRING_TAG_WITHOUT_TRANSITION();
 }
 

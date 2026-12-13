@@ -54,7 +54,7 @@ static JSC_DECLARE_HOST_FUNCTION(callFunctionPrototype);
 
 namespace JSC {
 
-const ClassInfo FunctionPrototype::s_info = { "Function"_s, &Base::s_info, &functionPrototypeTable, nullptr, CREATE_METHOD_TABLE(FunctionPrototype) };
+const ClassInfo FunctionPrototype::s_info = { "Function"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(FunctionPrototype) };
 
 static JSC_DECLARE_CUSTOM_GETTER(argumentsGetter);
 static JSC_DECLARE_CUSTOM_GETTER(callerGetter);
@@ -79,7 +79,7 @@ void FunctionPrototype::finishCreation(VM& vm, const String& name)
 
 void FunctionPrototype::addFunctionProperties(VM& vm, JSGlobalObject* globalObject, JSFunction** callFunction, JSFunction** applyFunction, JSFunction** hasInstanceSymbolFunction)
 {
-    JSC_REIFY_STATIC_PROPERTIES_EAGERLY();
+    JSC_REIFY_STATIC_PROPERTIES_EAGERLY(functionPrototypeTable);
     *applyFunction = uncheckedDowncast<JSFunction>(ensureStaticPropertyWithoutTransition(vm, *this, Identifiers::applyAtom()));
     *callFunction = uncheckedDowncast<JSFunction>(ensureStaticPropertyWithoutTransition(vm, *this, Identifiers::callAtom()));
 
