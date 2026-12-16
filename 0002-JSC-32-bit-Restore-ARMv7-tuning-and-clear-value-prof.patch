@@ -1,0 +1,56 @@
+From 64945fc7bd00a18edde68a8b4a981ba3f9baef50 Mon Sep 17 00:00:00 2001
+From: Justin Michaud <jmichaud@igalia.com>
+Date: Wed, 16 Dec 2026 16:17:32 +0100
+Subject: [PATCH] [JSC][32-bit] Restore ARMv7 tuning and clear value profile
+ buckets in CodeBlock::finishCreation
+
+Remaining hunks of "Fix: Regression in benchmarks JetStream, ARES, speedometer #1691"
+(wpe-2.46 f8ace0261114) not already present in webkitglib/2.52:
+- Options.cpp: OS(LINUX) && CPU(ARM) overrideDefaults() tuning.
+- CodeBlock.cpp: clear value profile buckets on JSVALUE32_64, since the
+  zeroed metadata table does not hold empty JSValues there.
+---
+ Source/JavaScriptCore/bytecode/CodeBlock.cpp | 9 +++++++++
+ Source/JavaScriptCore/runtime/Options.cpp    | 9 ++++++---
+ 2 files changed, 15 insertions(+), 3 deletions(-)
+
+diff --git a/Source/JavaScriptCore/bytecode/CodeBlock.cpp b/Source/JavaScriptCore/bytecode/CodeBlock.cpp
+index e66fa56ed1bc..a3afbdcecfeb 100644
+--- a/Source/JavaScriptCore/bytecode/CodeBlock.cpp
++++ b/Source/JavaScriptCore/bytecode/CodeBlock.cpp
+@@ -397,6 +397,15 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
+ 
+     ASSERT(vm.heap.isDeferred());
+ 
++    if constexpr (is32Bit()) {
++        // The metadata table is memset(0)-initialized, but on JSVALUE32_64 the empty JSValue is not 0.
++        if (m_metadata) {
++            forEachValueProfile([](auto& profile, bool) {
++                profile.clearBuckets();
++            });
++        }
++    }
++
+     auto throwScope = DECLARE_THROW_SCOPE(vm);
+ 
+     if (m_unlinkedCode->wasCompiledWithTypeProfilerOpcodes() || m_unlinkedCode->wasCompiledWithControlFlowProfilerOpcodes())
+diff --git a/Source/JavaScriptCore/runtime/Options.cpp b/Source/JavaScriptCore/runtime/Options.cpp
+index b4f3e897b677..252726b41a1d 100644
+--- a/Source/JavaScriptCore/runtime/Options.cpp
++++ b/Source/JavaScriptCore/runtime/Options.cpp
+@@ -597,9 +597,12 @@ static void overrideDefaults()
+ #endif
+ 
+ #if OS(LINUX) && CPU(ARM)
+-    Options::maximumFunctionForCallInlineCandidateBytecodeCostForDFG() = 77;
+-    Options::maximumOptimizationCandidateBytecodeCost() = 42403;
+-    Options::maximumFunctionForClosureCallInlineCandidateBytecodeCostForDFG() = 68;
++    Options::thresholdForOptimizeAfterWarmUp() = 250;
++    Options::thresholdForOptimizeAfterLongWarmUp() = 250;
++    Options::thresholdForOptimizeSoon() = 250;
++    Options::maximumFunctionForCallInlineCandidateBytecodeCostForDFG() = 120;
++    Options::maximumOptimizationCandidateBytecodeCost() = 80000;
++    Options::maximumFunctionForClosureCallInlineCandidateBytecodeCostForDFG() = 120;
+     Options::maximumInliningCallerBytecodeCost() = 9912;
+     Options::maximumInliningDepth() = 8;
+     Options::maximumInliningRecursion() = 3;

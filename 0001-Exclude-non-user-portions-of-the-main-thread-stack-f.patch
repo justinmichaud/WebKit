@@ -1,0 +1,194 @@
+From a92ee3f546503078954eb9fb72e76185ef193e3e Mon Sep 17 00:00:00 2001
+From: Justin Michaud <jmichaud@igalia.com>
+Date: Wed, 16 Dec 2026 16:17:20 +0100
+Subject: [PATCH] Exclude non-user portions of the main thread stack from stack
+ scanning on 32 bits. https://bugs.webkit.org/show_bug.cgi?id=293720
+
+Reviewed by Yusuke Suzuki.
+
+On 32-bit armv7/linux we run into an issue where the environment strings
+located at the bottom of the stack, as well as some random bits inside
+the libc portion of the stack are interpreted as cells pointing
+into the heap, keeping actually dead objects alive.
+
+Yusuke previously attempted to fix this by excluding environ and before,
+but there are additional fake roots only a few hundred bytes below that.
+
+This patch excludes the caller of main entirely.
+
+* Source/JavaScriptCore/jsc.cpp:
+(jscmain):
+* Source/JavaScriptCore/runtime/JSLock.cpp:
+(JSC::JSLock::didAcquireLock):
+* Source/WTF/wtf/StackBounds.cpp:
+(WTF::StackBounds::setBottomOfMainThreadMain):
+(WTF::StackBounds::currentThreadStackBoundsInternal):
+* Source/WTF/wtf/StackBounds.h:
+(WTF::StackBounds::checkConsistency const):
+* Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp:
+(WebKit::WebProcessMain):
+* Source/WebKit/WebProcess/wpe/WebProcessMainWPE.cpp:
+(WebKit::WebProcessMain):
+---
+ Source/JavaScriptCore/jsc.cpp                 |  1 +
+ Source/JavaScriptCore/runtime/JSLock.cpp      |  4 +++
+ Source/WTF/wtf/StackBounds.cpp                | 32 ++++++++++++++++---
+ Source/WTF/wtf/StackBounds.h                  |  7 ++--
+ .../WebProcess/gtk/WebProcessMainGtk.cpp      |  2 ++
+ .../WebProcess/wpe/WebProcessMainWPE.cpp      |  2 ++
+ 6 files changed, 40 insertions(+), 8 deletions(-)
+
+diff --git a/Source/JavaScriptCore/jsc.cpp b/Source/JavaScriptCore/jsc.cpp
+index 458f1ad87bac..eb60ce355513 100644
+--- a/Source/JavaScriptCore/jsc.cpp
++++ b/Source/JavaScriptCore/jsc.cpp
+@@ -4536,6 +4536,7 @@ int jscmain(int argc, char** argv)
+     JSC::Config::enableRestrictedOptions();
+     JSC::Options::machExceptionHandlerSandboxPolicy = JSC::Options::SandboxPolicy::Allow;
+ 
++    WTF::StackBounds::setBottomOfMainThreadMain(__builtin_frame_address(0));
+     WTF::initializeMainThread();
+ 
+     // Note that the options parsing can affect VM creation, and thus
+diff --git a/Source/JavaScriptCore/runtime/JSLock.cpp b/Source/JavaScriptCore/runtime/JSLock.cpp
+index fcc1eaf4dda7..38375cd28d74 100644
+--- a/Source/JavaScriptCore/runtime/JSLock.cpp
++++ b/Source/JavaScriptCore/runtime/JSLock.cpp
+@@ -154,6 +154,10 @@ void JSLock::didAcquireLock()
+             samplingProfiler->noticeJSLockAcquisition();
+     }
+ #endif
++#if ASSERT_ENABLED
++    StackBounds::currentThreadStackBounds(); // Check stack bounds consistency.
++#endif
++
+ }
+ 
+ void JSLock::unlock()
+diff --git a/Source/WTF/wtf/StackBounds.cpp b/Source/WTF/wtf/StackBounds.cpp
+index d928bed898ea..8bc577292b19 100644
+--- a/Source/WTF/wtf/StackBounds.cpp
++++ b/Source/WTF/wtf/StackBounds.cpp
+@@ -21,6 +21,8 @@
+ #include "config.h"
+ #include <wtf/StackBounds.h>
+ 
++#include "MainThread.h"
++
+ #if OS(DARWIN)
+ 
+ #include <pthread.h>
+@@ -50,6 +52,18 @@
+ 
+ namespace WTF {
+ 
++#if !CPU(ADDRESS64)
++static std::atomic<void*> bottomOfMainThreadMain = nullptr;
++#endif
++
++void StackBounds::setBottomOfMainThreadMain([[maybe_unused]] void* stack)
++{
++#if !CPU(ADDRESS64)
++    RELEASE_ASSERT(bottomOfMainThreadMain == nullptr);
++    bottomOfMainThreadMain = stack;
++#endif
++}
++
+ #if OS(DARWIN)
+ 
+ StackBounds StackBounds::newThreadStackBounds(PlatformThreadHandle thread)
+@@ -161,15 +175,23 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
+ 
+         static char** oldestEnviron = environ;
+ 
+-        // In 32bit architecture, it is possible that environment variables are having a characters which looks like a pointer,
+-        // and conservative GC will find it as a live pointer. We would like to avoid that to precisely exclude non user stack
+-        // data region from this stack bounds. As the article (https://lwn.net/Articles/631631/) and the elf loader implementation
+-        // explain how Linux main thread stack is organized, environment variables vector is placed on the stack, so we can exclude
+-        // environment variables if we use `environ` global variable as a origin of the stack.
++        // On 32bit, it is possible that environment variables and other random data in libc have bytes which look like a pointer,
++        // and conservative GC will find it as a live pointer. We would like to avoid that, so we exclude the non-user stack
++        // data region from these stack bounds. This article explains how the main thread looks (https://lwn.net/Articles/631631/).
++        //
++        // First, we exclude environment variables by using `environ` global variable as a origin of the stack.
+         // But `setenv` / `putenv` may alter `environ` variable's content. So we record the oldest `environ` variable content, and use it.
++
+         StackBounds stackBounds { origin, bound };
+         if (stackBounds.contains(oldestEnviron))
+             stackBounds = { oldestEnviron, bound };
++
++        // Then, we exclude any greater region based on manual calls to setBottomOfMainThreadMain.
++#if !CPU(ADDRESS64)
++        if (stackBounds.contains(bottomOfMainThreadMain))
++            stackBounds = { bottomOfMainThreadMain, bound };
++#endif
++
+         return stackBounds;
+     }
+ #endif
+diff --git a/Source/WTF/wtf/StackBounds.h b/Source/WTF/wtf/StackBounds.h
+index d6b1f439edef..c7f51e5ef823 100644
+--- a/Source/WTF/wtf/StackBounds.h
++++ b/Source/WTF/wtf/StackBounds.h
+@@ -65,6 +65,7 @@ public:
+         result.checkConsistency();
+         return result;
+     }
++    WTF_EXPORT_PRIVATE static void setBottomOfMainThreadMain(void*);
+ 
+     void* origin() const
+     {
+@@ -144,10 +145,10 @@ private:
+ 
+     void checkConsistency() const
+     {
+-#if ASSERT_ENABLED
++#if ASSERT_ENABLED || OS(LINUX)
+         void* currentPosition = currentStackPointer();
+-        ASSERT(m_origin != m_bound);
+-        ASSERT(currentPosition < m_origin && currentPosition > m_bound);
++        RELEASE_ASSERT(m_origin != m_bound);
++        RELEASE_ASSERT(currentPosition < m_origin && currentPosition > m_bound);
+ #endif
+     }
+ 
+diff --git a/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp b/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
+index ca06b0bad023..e5f6dbd832f2 100644
+--- a/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
++++ b/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
+@@ -31,6 +31,7 @@
+ #include "WebProcess.h"
+ #include <libintl.h>
+ #include <locale.h>
++#include <wtf/StackBounds.h>
+ 
+ #if !USE(GTK4) && USE(CAIRO)
+ #include <gtk/gtk.h>
+@@ -118,6 +119,7 @@ int WebProcessMain(int argc, char** argv)
+     unsetenv("GTK_THEME");
+ #endif
+ 
++    WTF::StackBounds::setBottomOfMainThreadMain(__builtin_frame_address(0));
+     return AuxiliaryProcessMain<WebProcessMainGtk>(argc, argv);
+ }
+ 
+diff --git a/Source/WebKit/WebProcess/wpe/WebProcessMainWPE.cpp b/Source/WebKit/WebProcess/wpe/WebProcessMainWPE.cpp
+index e557700b53bd..23174a978b7b 100644
+--- a/Source/WebKit/WebProcess/wpe/WebProcessMainWPE.cpp
++++ b/Source/WebKit/WebProcess/wpe/WebProcessMainWPE.cpp
+@@ -30,6 +30,7 @@
+ #include "AuxiliaryProcessMain.h"
+ #include "WebProcess.h"
+ #include <glib.h>
++#include <wtf/StackBounds.h>
+ 
+ #if USE(GCRYPT)
+ #include <pal/crypto/gcrypt/Initialization.h>
+@@ -97,6 +98,7 @@ public:
+ 
+ int WebProcessMain(int argc, char** argv)
+ {
++    WTF::StackBounds::setBottomOfMainThreadMain(__builtin_frame_address(0));
+     return AuxiliaryProcessMain<WebProcessMainWPE>(argc, argv);
+ }
+ 

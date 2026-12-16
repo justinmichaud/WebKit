@@ -37,6 +37,7 @@
 #include "UnlinkedEvalCodeBlock.h"
 #include "UnlinkedFunctionCodeBlock.h"
 #include "UnlinkedModuleProgramCodeBlock.h"
+#include "UnlinkedModuleRecord.h"
 #include "UnlinkedProgramCodeBlock.h"
 #include <wtf/ApproximateTime.h>
 #include <wtf/MainThread.h>
@@ -230,6 +231,10 @@ public:
     UnlinkedEvalCodeBlock* getUnlinkedEvalCodeBlock(VM&, IndirectEvalExecutable*, const SourceCode&, OptionSet<CodeGenerationMode>, ParserError&, EvalContextType);
     UnlinkedModuleProgramCodeBlock* getUnlinkedModuleProgramCodeBlock(VM&, ModuleProgramExecutable*, const SourceCode&, OptionSet<CodeGenerationMode>, ParserError&);
     UnlinkedFunctionExecutable* getUnlinkedGlobalFunctionExecutable(VM&, const Identifier&, const SourceCode&, LexicallyScopedFeatures, OptionSet<CodeGenerationMode>, std::optional<int> functionConstructorParametersEndPosition, ParserError&);
+    // Looks for the analysis of a module's source in memory, then in the source provider's cached bytecode.
+    RefPtr<UnlinkedModuleRecord> getUnlinkedModuleRecord(VM&, const SourceCode&);
+    // Holds a freshly analyzed module record until the module's bytecode is cached, and saves it alongside.
+    void addUnlinkedModuleRecord(const SourceCode&, Ref<UnlinkedModuleRecord>&&);
 
     void updateCache(const UnlinkedFunctionExecutable*, const SourceCode&, CodeSpecializationKind, const UnlinkedFunctionCodeBlock*);
 
@@ -237,6 +242,7 @@ public:
     {
         write();
         m_sourceCode.clear();
+        m_moduleRecords.clear();
     }
     JS_EXPORT_PRIVATE void write();
 
@@ -245,6 +251,8 @@ private:
     UnlinkedCodeBlockType* getUnlinkedGlobalCodeBlock(VM&, ExecutableType*, const SourceCode&, JSParserScriptMode, OptionSet<CodeGenerationMode>, ParserError&, EvalContextType);
 
     CodeCacheMap m_sourceCode;
+    // Module records analyzed since their module last had bytecode cached, keyed by the module's source.
+    HashMap<RefPtr<SourceProvider>, Ref<UnlinkedModuleRecord>> m_moduleRecords;
 };
 
 template <typename T> struct CacheTypes { };

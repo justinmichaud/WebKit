@@ -40,6 +40,7 @@ class SourceProvider;
 class UnlinkedCodeBlock;
 class UnlinkedFunctionCodeBlock;
 class UnlinkedFunctionExecutable;
+class UnlinkedModuleRecord;
 
 enum class SourceCodeType;
 
@@ -111,8 +112,9 @@ private:
     const RefPtr<SourceProvider> m_provider;
 };
 
-JS_EXPORT_PRIVATE RefPtr<CachedBytecode> encodeCodeBlock(VM&, const SourceCodeKey&, const UnlinkedCodeBlock*);
-JS_EXPORT_PRIVATE RefPtr<CachedBytecode> encodeCodeBlock(VM&, const SourceCodeKey&, const UnlinkedCodeBlock*, FileSystem::FileHandle&, BytecodeCacheError&);
+// The module record is only stored for module code blocks; it is what decodeModuleRecord() returns.
+JS_EXPORT_PRIVATE RefPtr<CachedBytecode> encodeCodeBlock(VM&, const SourceCodeKey&, const UnlinkedCodeBlock*, const UnlinkedModuleRecord* = nullptr);
+JS_EXPORT_PRIVATE RefPtr<CachedBytecode> encodeCodeBlock(VM&, const SourceCodeKey&, const UnlinkedCodeBlock*, FileSystem::FileHandle&, BytecodeCacheError&, const UnlinkedModuleRecord* = nullptr);
 
 UnlinkedCodeBlock* decodeCodeBlockImpl(VM&, const SourceCodeKey&, Ref<CachedBytecode>);
 
@@ -125,6 +127,11 @@ UnlinkedCodeBlockType* decodeCodeBlock(VM& vm, const SourceCodeKey& key, Ref<Cac
 JS_EXPORT_PRIVATE RefPtr<CachedBytecode> encodeFunctionCodeBlock(VM&, const UnlinkedFunctionCodeBlock*, BytecodeCacheError&);
 
 JS_EXPORT_PRIVATE void decodeFunctionCodeBlock(Decoder&, int32_t cachedFunctionCodeBlockOffset, WriteBarrier<UnlinkedFunctionCodeBlock>&, const JSCell*);
+
+// Returns nothing unless the cache was written for the same source text as the provider's.
+RefPtr<UnlinkedModuleRecord> decodeModuleRecord(VM&, const SourceProvider&, Ref<CachedBytecode>);
+// Decodes the module record without checking which source it belongs to, for tools that inspect a cache.
+JS_EXPORT_PRIVATE RefPtr<UnlinkedModuleRecord> decodeModuleRecord(VM&, Ref<CachedBytecode>);
 
 bool isCachedBytecodeStillValid(VM&, Ref<CachedBytecode>, const SourceCodeKey&, SourceCodeType);
 

@@ -29,6 +29,7 @@
 #include "ProgramExecutable.h"
 
 #include "BuiltinNames.h"
+#include "CodeCache.h"
 #include "Completion.h"
 #include "GlobalObjectMethodTable.h"
 #include "JSCInlines.h"
@@ -48,6 +49,7 @@
 #include "Symbol.h"
 #include "SyntheticModuleRecord.h"
 #include "TopExceptionScope.h"
+#include "UnlinkedModuleRecord.h"
 #include "VMTrapsInlines.h"
 #include <wtf/text/MakeString.h>
 
@@ -1158,6 +1160,14 @@ JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identi
         break;
     }
 
+    if (RefPtr unlinkedModuleRecord = vm.codeCache()->getUnlinkedModuleRecord(vm, sourceCode)) {
+        JSModuleRecord* moduleRecord = unlinkedModuleRecord->link(globalObject, moduleKey, sourceCode);
+        if (Options::dumpModuleRecord()) [[unlikely]]
+            moduleRecord->dump();
+        promise->fulfill(vm, moduleRecord);
+        RELEASE_AND_RETURN(scope, promise);
+    }
+
     dataLogLnIf(JSModuleLoaderInternal::verbose, "Loader [parse for analysis] ", moduleKey, " (", sourceCode.length(), " characters)");
 
     ParserError error;
@@ -1185,6 +1195,7 @@ JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identi
     }
 
     dataLogLnIf(JSModuleLoaderInternal::verbose, "Loader [analyzed] ", moduleKey, ": ", result.value()->requestedModules().size(), " requested module(s)");
+    vm.codeCache()->addUnlinkedModuleRecord(sourceCode, UnlinkedModuleRecord::create(vm, *result.value()));
     promise->fulfill(vm, result.value());
     RELEASE_AND_RETURN(scope, promise);
 }

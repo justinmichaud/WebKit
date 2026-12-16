@@ -41,6 +41,7 @@
 #include "UnlinkedEvalCodeBlock.h"
 #include "UnlinkedFunctionCodeBlock.h"
 #include "UnlinkedMetadataTableInlines.h"
+#include "UnlinkedModuleRecord.h"
 #include "UnlinkedModuleProgramCodeBlock.h"
 #include "UnlinkedProgramCodeBlock.h"
 #include "VariableEnvironmentInlines.h"
@@ -577,6 +578,9 @@ public:
         src = decode(decoder);
     }
 
+    NODELETE bool isEmpty() const { return m_ptr.isEmpty(); }
+    NODELETE const T* operator->() const { return m_ptr.operator->(); }
+
 private:
     CachedPtr<T, Source> m_ptr;
 };
@@ -813,6 +817,15 @@ public:
         return m_is8Bit ? create(span8()) : create(span16());
     }
 
+    bool equals(StringView string) const
+    {
+        if (m_isSymbol || m_length != string.length())
+            return false;
+        if (!m_length)
+            return true;
+        return m_is8Bit ? string == StringView(span8()) : string == StringView(span16());
+    }
+
     NODELETE std::span<const Latin1Character> span8() const LIFETIME_BOUND { return { this->template buffer<Latin1Character>(), m_length }; }
     NODELETE std::span<const char16_t> span16() const LIFETIME_BOUND { return { this->template buffer<char16_t>(), m_length }; }
 
@@ -844,6 +857,14 @@ public:
     void decode(Decoder& decoder, String& dst) const
     {
         dst = decode(decoder);
+    }
+
+    // Compares without decoding, which would hash the cached string to add it to the atom table.
+    bool equals(StringView string) const
+    {
+        if (m_impl.isEmpty())
+            return string.isNull();
+        return m_impl->equals(string);
     }
 
 private:
@@ -1664,6 +1685,8 @@ public:
         return &sourceProvider.leakRef();
     }
 
+    bool sourceEquals(StringView source) const { return m_source.equals(source); }
+
 private:
     CachedString m_source;
 };
@@ -1718,6 +1741,13 @@ public:
         }
     }
 
+    bool sourceEquals(const SourceProvider& sourceProvider) const
+    {
+        if (m_sourceType != SourceProviderSourceType::Module || sourceProvider.sourceType() != SourceProviderSourceType::Module)
+            return false;
+        return this->buffer<CachedStringSourceProvider>()->sourceEquals(sourceProvider.source());
+    }
+
     SourceProvider* decode(Decoder& decoder) const
     {
         switch (m_sourceType) {
@@ -1752,6 +1782,14 @@ public:
         sourceCode.m_provider = m_provider.decode(decoder);
         sourceCode.m_startOffset = m_startOffset;
         sourceCode.m_endOffset = m_endOffset;
+    }
+
+    // Whether this is all of a module provider with the same source text as the given one.
+    bool isWholeModule(const SourceProvider& sourceProvider) const
+    {
+        if (m_provider.isEmpty() || m_startOffset || static_cast<unsigned>(m_endOffset) != sourceProvider.source().length())
+            return false;
+        return m_provider->sourceEquals(sourceProvider);
     }
 
 private:
@@ -2470,6 +2508,127 @@ ALWAYS_INLINE void CachedCodeBlock<CodeBlockType>::encode(Encoder& encoder, cons
     m_functionExprs.encode(encoder, codeBlock.m_functionExprs);
 }
 
+class CachedModuleRequest : public CachedObject<AbstractModuleRecord::ModuleRequest> {
+public:
+    void encode(Encoder& encoder, const AbstractModuleRecord::ModuleRequest& request)
+    {
+        m_specifier.encode(encoder, request.m_specifier);
+        m_hasAttributes = !!request.m_attributes;
+        m_attributesType = m_hasAttributes ? request.m_attributes->type() : ScriptFetchParameters::Type::None;
+        m_phase = request.m_phase;
+    }
+
+    void decode(Decoder& decoder, AbstractModuleRecord::ModuleRequest& request) const
+    {
+        request.m_specifier = m_specifier.decode(decoder);
+        // The analyzer only ever attaches plain ScriptFetchParameters, which carry nothing but a type.
+        if (m_hasAttributes)
+            request.m_attributes = ScriptFetchParameters::create(m_attributesType);
+        request.m_phase = m_phase;
+    }
+
+private:
+    CachedIdentifier m_specifier;
+    bool m_hasAttributes;
+    ScriptFetchParameters::Type m_attributesType;
+    AbstractModuleRecord::ModulePhase m_phase;
+};
+
+class CachedImportEntry : public CachedObject<AbstractModuleRecord::ImportEntry> {
+public:
+    void encode(Encoder& encoder, const AbstractModuleRecord::ImportEntry& entry)
+    {
+        m_type = entry.type;
+        m_phase = entry.phase;
+        m_moduleRequestType = entry.moduleRequestType;
+        m_moduleRequest.encode(encoder, entry.moduleRequest);
+        m_importName.encode(encoder, entry.importName);
+        m_localName.encode(encoder, entry.localName);
+    }
+
+    void decode(Decoder& decoder, AbstractModuleRecord::ImportEntry& entry) const
+    {
+        entry.type = m_type;
+        entry.phase = m_phase;
+        entry.moduleRequestType = m_moduleRequestType;
+        entry.moduleRequest = m_moduleRequest.decode(decoder);
+        entry.importName = m_importName.decode(decoder);
+        entry.localName = m_localName.decode(decoder);
+    }
+
+private:
+    AbstractModuleRecord::ImportEntryType m_type;
+    AbstractModuleRecord::ModulePhase m_phase;
+    ScriptFetchParameters::Type m_moduleRequestType;
+    CachedIdentifier m_moduleRequest;
+    CachedIdentifier m_importName;
+    CachedIdentifier m_localName;
+};
+
+class CachedExportEntry : public CachedObject<AbstractModuleRecord::ExportEntry> {
+public:
+    void encode(Encoder& encoder, const AbstractModuleRecord::ExportEntry& entry)
+    {
+        m_type = entry.type;
+        m_moduleRequestType = entry.moduleRequestType;
+        m_exportName.encode(encoder, entry.exportName);
+        m_moduleName.encode(encoder, entry.moduleName);
+        m_importName.encode(encoder, entry.importName);
+        m_localName.encode(encoder, entry.localName);
+    }
+
+    void decode(Decoder& decoder, AbstractModuleRecord::ExportEntry& entry) const
+    {
+        entry.type = m_type;
+        entry.moduleRequestType = m_moduleRequestType;
+        entry.exportName = m_exportName.decode(decoder);
+        entry.moduleName = m_moduleName.decode(decoder);
+        entry.importName = m_importName.decode(decoder);
+        entry.localName = m_localName.decode(decoder);
+    }
+
+private:
+    AbstractModuleRecord::ExportEntry::Type m_type;
+    ScriptFetchParameters::Type m_moduleRequestType;
+    CachedIdentifier m_exportName;
+    CachedIdentifier m_moduleName;
+    CachedIdentifier m_importName;
+    CachedIdentifier m_localName;
+};
+
+class CachedUnlinkedModuleRecord : public CachedObject<UnlinkedModuleRecord> {
+public:
+    void encode(Encoder& encoder, const UnlinkedModuleRecord& moduleRecord)
+    {
+        m_features = moduleRecord.m_features;
+        m_hasTLA = moduleRecord.m_hasTLA;
+        m_requestedModules.encode(encoder, moduleRecord.m_requestedModules);
+        m_importEntries.encode(encoder, moduleRecord.m_importEntries);
+        m_exportEntries.encode(encoder, moduleRecord.m_exportEntries);
+        m_starExportEntries.encode(encoder, moduleRecord.m_starExportEntries);
+    }
+
+    UnlinkedModuleRecord* decode(Decoder& decoder) const
+    {
+        Ref moduleRecord = adoptRef(*new UnlinkedModuleRecord);
+        moduleRecord->m_features = m_features;
+        moduleRecord->m_hasTLA = m_hasTLA;
+        m_requestedModules.decode(decoder, moduleRecord->m_requestedModules);
+        m_importEntries.decode(decoder, moduleRecord->m_importEntries);
+        m_exportEntries.decode(decoder, moduleRecord->m_exportEntries);
+        m_starExportEntries.decode(decoder, moduleRecord->m_starExportEntries);
+        return &moduleRecord.leakRef();
+    }
+
+private:
+    CodeFeatures m_features;
+    bool m_hasTLA;
+    CachedVector<CachedModuleRequest> m_requestedModules;
+    CachedVector<CachedImportEntry> m_importEntries;
+    CachedVector<CachedExportEntry> m_exportEntries;
+    CachedVector<CachedPair<CachedIdentifier, ScriptFetchParameters::Type>> m_starExportEntries;
+};
+
 class CachedSourceCodeKey : public CachedObject<SourceCodeKey> {
 public:
     void encode(Encoder& encoder, const SourceCodeKey& key)
@@ -2490,6 +2649,15 @@ public:
         key.m_functionConstructorParametersEndPosition = m_functionConstructorParametersEndPosition;
     }
 
+    // Checks the source without decoding it. The key's hash mixes the source's hash with the flags,
+    // so unmixing it lets us reject a different source without hashing anything.
+    bool isForModuleSource(const SourceProvider& sourceProvider) const
+    {
+        if ((m_hash ^ m_flags) != sourceProvider.hash())
+            return false;
+        return m_sourceCode.isWholeModule(sourceProvider);
+    }
+
 private:
     CachedUnlinkedSourceCode m_sourceCode;
     CachedString m_name;
@@ -2502,6 +2670,7 @@ class GenericCacheEntry {
 public:
     bool decode(Decoder&, std::pair<SourceCodeKey, UnlinkedCodeBlock*>&) const;
     bool isStillValid(Decoder&, const SourceCodeKey&, CachedCodeBlockTag) const;
+    RefPtr<UnlinkedModuleRecord> decodeModuleRecord(Decoder&, const SourceProvider*) const;
 
 protected:
     GenericCacheEntry(Encoder& encoder, CachedCodeBlockTag tag)
@@ -2542,10 +2711,11 @@ public:
     {
     }
 
-    void encode(Encoder& encoder, std::pair<SourceCodeKey, const UnlinkedCodeBlockType*> pair)
+    void encode(Encoder& encoder, std::pair<SourceCodeKey, const UnlinkedCodeBlockType*> pair, const UnlinkedModuleRecord* moduleRecord)
     {
         m_key.encode(encoder, pair.first);
         m_codeBlock.encode(encoder, pair.second);
+        m_moduleRecord.encode(encoder, moduleRecord);
     }
 
 private:
@@ -2567,8 +2737,17 @@ private:
         return true;
     }
 
+    RefPtr<UnlinkedModuleRecord> decodeModuleRecord(Decoder& decoder, const SourceProvider* sourceProvider) const
+    {
+        if (sourceProvider && !m_key.isForModuleSource(*sourceProvider))
+            return nullptr;
+        return m_moduleRecord.decode(decoder);
+    }
+
     CachedSourceCodeKey m_key;
     CachedPtr<CachedCodeBlockType<UnlinkedCodeBlockType>> m_codeBlock;
+    // The result of analyzing the module, written next to its code block. Only module entries have one.
+    CachedRefPtr<CachedUnlinkedModuleRecord> m_moduleRecord;
 };
 
 static_assert(alignof(CacheEntry<UnlinkedProgramCodeBlock>) <= alignof(std::max_align_t));
@@ -2610,33 +2789,44 @@ bool GenericCacheEntry::isStillValid(Decoder& decoder, const SourceCodeKey& key,
     return false;
 }
 
-template<typename UnlinkedCodeBlockType>
-void encodeCodeBlock(Encoder& encoder, const SourceCodeKey& key, const UnlinkedCodeBlock* codeBlock)
+// Without a source provider to check against, this trusts that the entry is for the right source.
+RefPtr<UnlinkedModuleRecord> GenericCacheEntry::decodeModuleRecord(Decoder& decoder, const SourceProvider* sourceProvider) const
 {
-    auto* entry = encoder.template malloc<CacheEntry<UnlinkedCodeBlockType>>(encoder);
-    entry->encode(encoder, { key, uncheckedDowncast<UnlinkedCodeBlockType>(codeBlock) });
+    if (!isUpToDate(decoder))
+        return nullptr;
+    if (m_tag != CachedCodeBlockTag::CachedModuleCodeBlockTag)
+        return nullptr;
+    return std::bit_cast<const CacheEntry<UnlinkedModuleProgramCodeBlock>*>(this)->decodeModuleRecord(decoder, sourceProvider);
 }
 
-RefPtr<CachedBytecode> encodeCodeBlock(VM& vm, const SourceCodeKey& key, const UnlinkedCodeBlock* codeBlock, FileSystem::FileHandle& fileHandle, BytecodeCacheError& error)
+template<typename UnlinkedCodeBlockType>
+void encodeCodeBlock(Encoder& encoder, const SourceCodeKey& key, const UnlinkedCodeBlock* codeBlock, const UnlinkedModuleRecord* moduleRecord)
+{
+    auto* entry = encoder.template malloc<CacheEntry<UnlinkedCodeBlockType>>(encoder);
+    entry->encode(encoder, { key, uncheckedDowncast<UnlinkedCodeBlockType>(codeBlock) }, moduleRecord);
+}
+
+RefPtr<CachedBytecode> encodeCodeBlock(VM& vm, const SourceCodeKey& key, const UnlinkedCodeBlock* codeBlock, FileSystem::FileHandle& fileHandle, BytecodeCacheError& error, const UnlinkedModuleRecord* moduleRecord)
 {
     const ClassInfo* classInfo = codeBlock->classInfo();
 
     Encoder encoder(vm, fileHandle);
-    if (classInfo == UnlinkedProgramCodeBlock::info())
-        encodeCodeBlock<UnlinkedProgramCodeBlock>(encoder, key, codeBlock);
-    else if (classInfo == UnlinkedModuleProgramCodeBlock::info())
-        encodeCodeBlock<UnlinkedModuleProgramCodeBlock>(encoder, key, codeBlock);
+    if (classInfo == UnlinkedProgramCodeBlock::info()) {
+        ASSERT(!moduleRecord);
+        encodeCodeBlock<UnlinkedProgramCodeBlock>(encoder, key, codeBlock, nullptr);
+    } else if (classInfo == UnlinkedModuleProgramCodeBlock::info())
+        encodeCodeBlock<UnlinkedModuleProgramCodeBlock>(encoder, key, codeBlock, moduleRecord);
     else
         ASSERT(classInfo == UnlinkedEvalCodeBlock::info());
 
     return encoder.release(error);
 }
 
-RefPtr<CachedBytecode> encodeCodeBlock(VM& vm, const SourceCodeKey& key, const UnlinkedCodeBlock* codeBlock)
+RefPtr<CachedBytecode> encodeCodeBlock(VM& vm, const SourceCodeKey& key, const UnlinkedCodeBlock* codeBlock, const UnlinkedModuleRecord* moduleRecord)
 {
     BytecodeCacheError error;
     FileSystem::FileHandle invalidFileHandle;
-    return encodeCodeBlock(vm, key, codeBlock, invalidFileHandle, error);
+    return encodeCodeBlock(vm, key, codeBlock, invalidFileHandle, error, moduleRecord);
 }
 
 RefPtr<CachedBytecode> encodeFunctionCodeBlock(VM& vm, const UnlinkedFunctionCodeBlock* codeBlock, BytecodeCacheError& error)
@@ -2674,6 +2864,26 @@ UnlinkedCodeBlock* decodeCodeBlockImpl(VM& vm, const SourceCodeKey& key, Ref<Cac
     }
 
     return entry.second;
+}
+
+static RefPtr<UnlinkedModuleRecord> decodeModuleRecord(VM& vm, const SourceProvider* sourceProvider, Ref<CachedBytecode> cachedBytecode)
+{
+    auto span = cachedBytecode->span();
+    if (span.empty())
+        return nullptr;
+    auto* cachedEntry = std::bit_cast<const GenericCacheEntry*>(span.data());
+    Ref decoder = Decoder::create(vm, WTF::move(cachedBytecode));
+    return cachedEntry->decodeModuleRecord(decoder.get(), sourceProvider);
+}
+
+RefPtr<UnlinkedModuleRecord> decodeModuleRecord(VM& vm, const SourceProvider& sourceProvider, Ref<CachedBytecode> cachedBytecode)
+{
+    return decodeModuleRecord(vm, &sourceProvider, WTF::move(cachedBytecode));
+}
+
+RefPtr<UnlinkedModuleRecord> decodeModuleRecord(VM& vm, Ref<CachedBytecode> cachedBytecode)
+{
+    return decodeModuleRecord(vm, nullptr, WTF::move(cachedBytecode));
 }
 
 bool isCachedBytecodeStillValid(VM& vm, Ref<CachedBytecode> cachedBytecode, const SourceCodeKey& key, SourceCodeType type)

@@ -159,6 +159,12 @@ UnlinkedCodeBlockType* CodeCache::getUnlinkedGlobalCodeBlock(VM& vm, ExecutableT
         source, String(), CacheTypes<UnlinkedCodeBlockType>::codeType, executable->lexicallyScopedFeatures(), scriptMode,
         derivedContextType, evalContextType, isArrowFunctionContext, codeGenerationMode,
         std::nullopt);
+    // A module record waits here between analysis and bytecode generation so that it can be saved
+    // with the bytecode. Once the module has bytecode, the record is in the disk cache if it ever will be.
+    RefPtr<UnlinkedModuleRecord> moduleRecord;
+    if constexpr (std::is_same_v<UnlinkedCodeBlockType, UnlinkedModuleProgramCodeBlock>)
+        moduleRecord = m_moduleRecords.take(source.provider());
+
     UnlinkedCodeBlockType* unlinkedCodeBlock = m_sourceCode.findCacheAndUpdateAge<UnlinkedCodeBlockType>(vm, key);
     if (unlinkedCodeBlock && Options::useCodeCache()) {
         dataLogLnIf(CodeCacheInternal::verbose, "BytecodeCache: [hit] using cached ", UnlinkedCodeBlockType::info()->className, " for ", source.provider()->sourceURL());
@@ -177,7 +183,7 @@ UnlinkedCodeBlockType* CodeCache::getUnlinkedGlobalCodeBlock(VM& vm, ExecutableT
         m_sourceCode.addCache(key, SourceCodeValue(vm, unlinkedCodeBlock, m_sourceCode.age()));
 
         key.source().provider().cacheBytecode([&] {
-            RefPtr<CachedBytecode> bytecode = encodeCodeBlock(vm, key, unlinkedCodeBlock);
+            RefPtr<CachedBytecode> bytecode = encodeCodeBlock(vm, key, unlinkedCodeBlock, moduleRecord.get());
             dataLogLnIf(CodeCacheInternal::verbose, "BytecodeCache: [encode] ", UnlinkedCodeBlockType::info()->className, " for ", source.provider()->sourceURL(), " into ", bytecode ? bytecode->size() : 0, " bytes");
             return bytecode;
         });
@@ -259,6 +265,29 @@ UnlinkedFunctionExecutable* CodeCache::getUnlinkedGlobalFunctionExecutable(VM& v
     if (Options::useCodeCache())
         m_sourceCode.addCache(key, SourceCodeValue(vm, functionExecutable, m_sourceCode.age()));
     return functionExecutable;
+}
+
+RefPtr<UnlinkedModuleRecord> CodeCache::getUnlinkedModuleRecord(VM& vm, const SourceCode& source)
+{
+    if (!Options::useCodeCache())
+        return nullptr;
+
+    // A module's source code always spans its whole provider.
+    SourceProvider& provider = *source.provider();
+    if (RefPtr moduleRecord = m_moduleRecords.get(&provider))
+        return moduleRecord;
+
+    RefPtr<CachedBytecode> cachedBytecode = provider.cachedBytecode();
+    if (!cachedBytecode || !cachedBytecode->size())
+        return nullptr;
+    return decodeModuleRecord(vm, provider, cachedBytecode.releaseNonNull());
+}
+
+void CodeCache::addUnlinkedModuleRecord(const SourceCode& source, Ref<UnlinkedModuleRecord>&& moduleRecord)
+{
+    if (!Options::useCodeCache())
+        return;
+    m_moduleRecords.set(source.provider(), WTF::move(moduleRecord));
 }
 
 void CodeCache::updateCache(const UnlinkedFunctionExecutable* executable, const SourceCode& parentSource, CodeSpecializationKind kind, const UnlinkedFunctionCodeBlock* codeBlock)
