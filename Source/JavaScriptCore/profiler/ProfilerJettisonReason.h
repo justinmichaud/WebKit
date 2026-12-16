@@ -38,7 +38,8 @@ enum JettisonReason {
     JettisonDueToUnprofiledWatchpoint,
     JettisonDueToSingletonInvalidation,
     JettisonDueToOldAge,
-    JettisonDueToVMTraps
+    JettisonDueToVMTraps,
+    JettisonDueToCalleeBecomingInlineable
 };
 
 inline bool isSpeculationFailure(JettisonReason reason)
@@ -55,6 +56,7 @@ inline bool isSpeculationFailure(JettisonReason reason)
     case JettisonDueToDebuggerStepping:
     case JettisonDueToOldAge:
     case JettisonDueToVMTraps:
+    case JettisonDueToCalleeBecomingInlineable:
     case NotJettisoned:
         return false;
     }

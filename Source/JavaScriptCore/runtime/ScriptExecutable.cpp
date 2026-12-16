@@ -25,6 +25,7 @@
 
 #include "config.h"
 
+#include "BaselineJITCode.h"
 #include "CodeBlock.h"
 #include "CompilationResult.h"
 #include "Debugger.h"
@@ -210,8 +211,26 @@ void ScriptExecutable::installCode(VM& vm, CodeBlock* genericCodeBlock, CodeType
             debugger->registerCodeBlock(genericCodeBlock);
     }
 
+#if ENABLE(FTL_JIT)
+    Vector<CodeBlock*, 4> callersToReoptimize;
+    if (oldCodeBlock && genericCodeBlock && genericCodeBlock->jitType() == JITType::FTLJIT && oldCodeBlock->jitType() == JITType::DFGJIT)
+        callersToReoptimize = oldCodeBlock->ftlCallersThatCanNowInline(genericCodeBlock);
+#endif
+
     if (oldCodeBlock)
         oldCodeBlock->unlinkOrUpgradeIncomingCalls(vm, genericCodeBlock);
+
+#if ENABLE(FTL_JIT)
+    for (CodeBlock* caller : callersToReoptimize) {
+        if (caller->jitType() != JITType::FTLJIT || caller != caller->replacement())
+            continue;
+        dataLogLnIf(Options::verboseOSR(), "Reoptimizing ", *caller, " so that it can inline ", *genericCodeBlock);
+        CodeBlock* callerBaseline = caller->baselineAlternative();
+        if (callerBaseline->jitType() == JITType::BaselineJIT)
+            SUPPRESS_MEMORY_UNSAFE_CAST static_cast<BaselineJITCode*>(callerBaseline->jitCode().get())->setDidReoptimizeToInlineCallee();
+        caller->jettison(Profiler::JettisonDueToCalleeBecomingInlineable);
+    }
+#endif
 
     vm.writeBarrier(this);
 }

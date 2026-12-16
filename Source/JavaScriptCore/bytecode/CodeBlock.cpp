@@ -2364,6 +2364,51 @@ IGNORE_GCC_WARNINGS_BEGIN("dangling-pointer")
 IGNORE_GCC_WARNINGS_END
 }
 
+#if ENABLE(FTL_JIT)
+// An FTL caller prices this function for inlining by its FTL compile's size, and by its bytecode until it has one. A
+// caller that was compiled before this function's FTL compile counted its nodes could not inline it, and keeps calling
+// it until something else jettisons the caller, which may never happen. Returns those callers so that they can be
+// reoptimized once.
+Vector<CodeBlock*, 4> CodeBlock::ftlCallersThatCanNowInline(CodeBlock* ftlReplacement)
+{
+    Vector<CodeBlock*, 4> result;
+    if (!Options::useReoptimizationToInlineCallee())
+        return result;
+
+    unsigned maximumCost = specializationKind() == CodeSpecializationKind::CodeForConstruct
+        ? Options::maximumFunctionForConstructInlineCandidateBytecodeCostForFTL()
+        : Options::maximumFunctionForCallInlineCandidateBytecodeCostForFTL();
+    if (m_bytecodeCost <= maximumCost || ftlReplacement->bytecodeCostForFTLInlining() > maximumCost)
+        return result;
+
+    for (CallLinkInfoBase& incoming : m_incomingCalls) {
+        JSCell* owner = nullptr;
+        switch (incoming.callSiteType()) {
+        case CallLinkInfoBase::CallSiteType::CallLinkInfo:
+            owner = static_cast<CallLinkInfo&>(incoming).owner();
+            break;
+        case CallLinkInfoBase::CallSiteType::DirectCall:
+            owner = static_cast<DirectCallLinkInfo&>(incoming).owner();
+            break;
+        default:
+            continue;
+        }
+        auto* caller = dynamicDowncast<CodeBlock>(owner);
+        if (!caller || caller->ownerExecutable() == ownerExecutable() || caller->jitType() != JITType::FTLJIT || caller != caller->replacement())
+            continue;
+        CodeBlock* callerBaseline = caller->baselineAlternative();
+        if (callerBaseline->jitType() != JITType::BaselineJIT)
+            continue;
+        RefPtr callerBaselineJITCode = callerBaseline->jitCode();
+        SUPPRESS_MEMORY_UNSAFE_CAST if (static_cast<BaselineJITCode*>(callerBaselineJITCode.get())->didReoptimizeToInlineCallee())
+            continue;
+        if (!result.contains(caller))
+            result.append(caller);
+    }
+    return result;
+}
+#endif
+
 CodeBlock* CodeBlock::newReplacement()
 {
     return ownerExecutable()->newReplacementCodeBlockFor(specializationKind());
@@ -3852,7 +3897,7 @@ unsigned CodeBlock::bytecodeCost() const
 unsigned CodeBlock::bytecodeCostForFTLInlining() const
 {
 #if ENABLE(FTL_JIT)
-    if (jitType() == JITType::FTLJIT)
+    if (jitType() == JITType::FTLJIT && !Options::useSmallestFTLNodeCountForInlining())
         return bytecodeCost();
 
     const CodeBlock* baseline = m_alternative ? m_alternative.get() : this;
@@ -3860,6 +3905,8 @@ unsigned CodeBlock::bytecodeCostForFTLInlining() const
         if (unsigned numberOfCompiledFTLNodes = static_cast<BaselineJITCode*>(baseline->m_jitCode.get())->numberOfCompiledFTLNodes())
             return std::min(approximateBytecodeCostForFTLNodes(numberOfCompiledFTLNodes), m_bytecodeCost);
     }
+    if (jitType() == JITType::FTLJIT)
+        return bytecodeCost();
 #endif
     return m_bytecodeCost;
 }

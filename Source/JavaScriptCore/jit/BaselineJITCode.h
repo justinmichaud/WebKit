@@ -108,7 +108,19 @@ public:
     void resetChecksWithoutProfileGrowth() { m_checksWithoutProfileGrowth = 0; }
 
     unsigned numberOfCompiledFTLNodes() const { return m_numberOfCompiledFTLNodes.load(std::memory_order_relaxed); }
-    void setNumberOfCompiledFTLNodes(unsigned count) { m_numberOfCompiledFTLNodes.store(count, std::memory_order_relaxed); }
+    void setNumberOfCompiledFTLNodes(unsigned count)
+    {
+        if (Options::useSmallestFTLNodeCountForInlining()) {
+            unsigned previous = m_numberOfCompiledFTLNodes.load(std::memory_order_relaxed);
+            if (previous && previous < count)
+                return;
+        }
+        m_numberOfCompiledFTLNodes.store(count, std::memory_order_relaxed);
+    }
+
+    // Set once an FTL replacement was jettisoned so that it could inline a callee that became small enough to inline.
+    bool didReoptimizeToInlineCallee() const { return m_didReoptimizeToInlineCallee; }
+    void setDidReoptimizeToInlineCallee() { m_didReoptimizeToInlineCallee = true; }
 
     FixedVector<BaselineUnlinkedCallLinkInfo> m_unlinkedCalls;
     FixedVector<BaselineUnlinkedPropertyInlineCache> m_unlinkedPropertyInlineCaches;
@@ -124,6 +136,7 @@ private:
     double m_fullnessRate { 0 };
     std::atomic<unsigned> m_numberOfCompiledFTLNodes { 0 };
     uint8_t m_checksWithoutProfileGrowth { 0 };
+    bool m_didReoptimizeToInlineCallee { false };
 public:
     bool m_isShareable { true };
 };

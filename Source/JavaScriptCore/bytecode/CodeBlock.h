@@ -311,6 +311,9 @@ public:
 #endif // ENABLE(JIT)
 
     void unlinkOrUpgradeIncomingCalls(VM&, CodeBlock*);
+#if ENABLE(FTL_JIT)
+    Vector<CodeBlock*, 4> ftlCallersThatCanNowInline(CodeBlock* ftlReplacement);
+#endif
     void linkIncomingCall(JSCell* caller, CallLinkInfoBase*);
 
     const JSInstruction* outOfLineJumpTarget(const JSInstruction* pc);

@@ -68,6 +68,9 @@ void printInternal(PrintStream& out, JettisonReason reason)
     case JettisonDueToVMTraps:
         out.print("JettisonDueToVMTraps");
         return;
+    case JettisonDueToCalleeBecomingInlineable:
+        out.print("JettisonDueToCalleeBecomingInlineable");
+        return;
     }
     RELEASE_ASSERT_NOT_REACHED();
 }
