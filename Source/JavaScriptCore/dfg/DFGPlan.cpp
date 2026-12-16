@@ -109,7 +109,8 @@ void dumpAndVerifyGraph(Graph& graph, const char* text, bool forceDump = false)
         validate(graph, modeForFinalValidate);
 }
 
-// Approximates what FTL lowering counts of the same graph: nodes that emit code.
+// Approximates what FTL lowering would count for the same function: nodes that emit code, leaving out the ones that
+// only exist in DFG's CPS form (locals, status filters, tier-up checks) and that do not survive into FTL's SSA form.
 unsigned numberOfCodeGeneratingNodes(Graph& graph)
 {
     unsigned count = 0;
@@ -133,6 +134,19 @@ unsigned numberOfCodeGeneratingNodes(Graph& graph)
             case LoopHint:
             case SetArgumentDefinitely:
             case SetArgumentMaybe:
+            case GetLocal:
+            case SetLocal:
+            case FilterCallLinkStatus:
+            case FilterGetByStatus:
+            case FilterInByStatus:
+            case FilterPutByStatus:
+            case FilterDeleteByStatus:
+            case FilterCheckPrivateBrandStatus:
+            case FilterSetPrivateBrandStatus:
+            case InvalidationPoint:
+            case CheckTierUpInLoop:
+            case CheckTierUpAtReturn:
+            case CheckTierUpAndOSREnter:
                 break;
             default:
                 ++count;
