@@ -416,6 +416,10 @@ public:
         unsigned numberOfCompiledDFGNodes = 0;
         for (DFG::BasicBlock* block : preOrder)
             numberOfCompiledDFGNodes += compileBlock(block);
+        // A recursive function's compile can inline copies of itself, which a caller that inlines it would not inline
+        // again at the same depth, so they make the function look larger to its callers than it is.
+        if (Options::excludeSelfInlinedNodesFromFTLNodeCount())
+            numberOfCompiledDFGNodes -= std::min(m_numberOfCompiledSelfInlinedNodes, numberOfCompiledDFGNodes);
         m_ftlState.jitCode->setNumberOfCompiledDFGNodes(numberOfCompiledDFGNodes);
         if (m_graph.m_plan.mode() == JITCompilationMode::FTL) {
             CodeBlock* baseline = m_graph.m_codeBlock->alternative();
@@ -556,17 +560,31 @@ private:
         }
 
         unsigned codeGeneratedNodes = 0;
+        unsigned selfInlinedNodes = 0;
         for (unsigned nodeIndex = 0; nodeIndex < m_highBlock->size(); ++nodeIndex) {
             auto [notTerminated, result] = compileNode(nodeIndex);
-            if (result == CodeGenerationResult::Generated)
+            if (result == CodeGenerationResult::Generated) {
                 ++codeGeneratedNodes;
+                if (isSelfInlined(m_highBlock->at(nodeIndex)->origin.semantic))
+                    ++selfInlinedNodes;
+            }
             if (!notTerminated)
                 break;
         }
 
         if (block->isExcludedFromFTLCodeSizeEstimation)
             return 0;
+        m_numberOfCompiledSelfInlinedNodes += selfInlinedNodes;
         return codeGeneratedNodes;
+    }
+
+    bool isSelfInlined(const CodeOrigin& codeOrigin)
+    {
+        for (InlineCallFrame* inlineCallFrame = codeOrigin.inlineCallFrame(); inlineCallFrame; inlineCallFrame = inlineCallFrame->directCaller.inlineCallFrame()) {
+            if (inlineCallFrame->baselineCodeBlock->ownerExecutable() == m_graph.m_codeBlock->ownerExecutable())
+                return true;
+        }
+        return false;
     }
 
     void safelyInvalidateAfterTermination()
@@ -28625,6 +28643,7 @@ IGNORE_CLANG_WARNINGS_END
 
     NodeOrigin m_origin;
     unsigned m_nodeIndexInGraph { 0 };
+    unsigned m_numberOfCompiledSelfInlinedNodes { 0 };
     Node* m_node;
 
     // These are used for validating AI state.
