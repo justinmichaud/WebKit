@@ -108,15 +108,7 @@ public:
     void resetChecksWithoutProfileGrowth() { m_checksWithoutProfileGrowth = 0; }
 
     unsigned numberOfCompiledFTLNodes() const { return m_numberOfCompiledFTLNodes.load(std::memory_order_relaxed); }
-    void setNumberOfCompiledFTLNodes(unsigned count)
-    {
-        if (Options::useSmallestFTLNodeCountForInlining()) {
-            unsigned previous = m_numberOfCompiledFTLNodes.load(std::memory_order_relaxed);
-            if (previous && previous < count)
-                return;
-        }
-        m_numberOfCompiledFTLNodes.store(count, std::memory_order_relaxed);
-    }
+    void setNumberOfCompiledFTLNodes(unsigned count) { m_numberOfCompiledFTLNodes.store(count, std::memory_order_relaxed); }
 
     // Set once an FTL replacement was jettisoned so that it could inline a callee that became small enough to inline.
     bool didReoptimizeToInlineCallee() const { return m_didReoptimizeToInlineCallee; }

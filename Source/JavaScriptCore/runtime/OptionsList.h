@@ -379,8 +379,8 @@ bool hasCapacityToUseLargeGigacage();
     \
     v(Int32, thresholdForFTLOptimizeAfterWarmUp, 64000, Normal, nullptr) \
     v(Int32, thresholdForFTLOptimizeSoon, 1000, Normal, nullptr) \
-    v(Bool, useSmallestFTLNodeCountForInlining, true, Normal, "Price a callee for FTL inlining by the smallest of its FTL compiles") \
-    v(Bool, useReoptimizationToInlineCallee, true, Normal, "Reoptimize an FTL caller once when a callee it could not inline by its bytecode cost gets an FTL compile small enough to inline") \
+    v(Bool, excludeSelfInlinedNodesFromFTLNodeCount, false, Normal, "Leave the nodes of a function's recursively inlined copies of itself out of the FTL node count that prices it for inlining") \
+    v(Bool, useReoptimizationToInlineCallee, false, Normal, "Reoptimize an FTL caller once when a callee it could not inline by its bytecode cost gets an FTL compile small enough to inline") \
     v(Int32, ftlTierUpCounterIncrementForLoop, 1, Normal, nullptr) \
     v(Int32, ftlTierUpCounterIncrementForReturn, 15, Normal, nullptr) \
     v(Unsigned, ftlOSREntryFailureCountForReoptimization, 15, Normal, nullptr) \

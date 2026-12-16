@@ -3897,7 +3897,7 @@ unsigned CodeBlock::bytecodeCost() const
 unsigned CodeBlock::bytecodeCostForFTLInlining() const
 {
 #if ENABLE(FTL_JIT)
-    if (jitType() == JITType::FTLJIT && !Options::useSmallestFTLNodeCountForInlining())
+    if (jitType() == JITType::FTLJIT)
         return bytecodeCost();
 
     const CodeBlock* baseline = m_alternative ? m_alternative.get() : this;
@@ -3905,8 +3905,6 @@ unsigned CodeBlock::bytecodeCostForFTLInlining() const
         if (unsigned numberOfCompiledFTLNodes = static_cast<BaselineJITCode*>(baseline->m_jitCode.get())->numberOfCompiledFTLNodes())
             return std::min(approximateBytecodeCostForFTLNodes(numberOfCompiledFTLNodes), m_bytecodeCost);
     }
-    if (jitType() == JITType::FTLJIT)
-        return bytecodeCost();
 #endif
     return m_bytecodeCost;
 }
