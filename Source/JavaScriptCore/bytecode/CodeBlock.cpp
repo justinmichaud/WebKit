@@ -3857,8 +3857,16 @@ unsigned CodeBlock::bytecodeCostForFTLInlining() const
 
     const CodeBlock* baseline = m_alternative ? m_alternative.get() : this;
     if (baseline->jitType() == JITType::BaselineJIT) {
-        if (unsigned numberOfCompiledFTLNodes = static_cast<BaselineJITCode*>(baseline->m_jitCode.get())->numberOfCompiledFTLNodes())
+        auto* baselineJITCode = static_cast<BaselineJITCode*>(baseline->m_jitCode.get());
+        if (unsigned numberOfCompiledFTLNodes = baselineJITCode->numberOfCompiledFTLNodes())
             return std::min(approximateBytecodeCostForFTLNodes(numberOfCompiledFTLNodes), m_bytecodeCost);
+        // Without an FTL compilation yet, the DFG compilation's optimized size is a closer estimate than the raw
+        // bytecode. Otherwise, whether a caller can inline this function would depend on whether the caller's FTL
+        // compilation started before or after this function's FTL compilation counted its nodes.
+        if (unsigned numberOfCompiledDFGNodes = baselineJITCode->numberOfCompiledDFGNodes()) {
+            if (double ratio = Options::ratioDFGNodesToBytecodeCost())
+                return std::min(static_cast<unsigned>(numberOfCompiledDFGNodes * ratio), m_bytecodeCost);
+        }
     }
 #endif
     return m_bytecodeCost;

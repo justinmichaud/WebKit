@@ -322,6 +322,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Unsigned, maximumFTLCandidateBytecodeCost, 60000, Normal, nullptr) \
     \
     v(Double, ratioFTLNodesToBytecodeCost, 1.9, Normal, "Ratio converting FTL # of DFG nodes to approx bytecode cost") \
+    v(Double, ratioDFGNodesToBytecodeCost, 1.9, Normal, "Ratio converting the # of nodes of a DFG compilation to approx bytecode cost, used for FTL inlining until the callee has an FTL compilation. 0 disables it.") \
     \
     /* Depth of inline stack, so 1 = no inlining, 2 = one level, etc. */ \
     v(Unsigned, maximumInliningDepth, 5, Normal, "maximum allowed inlining depth.  Depth of 1 means no inlining"_s) \

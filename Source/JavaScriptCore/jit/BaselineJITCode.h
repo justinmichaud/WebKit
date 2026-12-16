@@ -109,6 +109,8 @@ public:
 
     unsigned numberOfCompiledFTLNodes() const { return m_numberOfCompiledFTLNodes.load(std::memory_order_relaxed); }
     void setNumberOfCompiledFTLNodes(unsigned count) { m_numberOfCompiledFTLNodes.store(count, std::memory_order_relaxed); }
+    unsigned numberOfCompiledDFGNodes() const { return m_numberOfCompiledDFGNodes.load(std::memory_order_relaxed); }
+    void setNumberOfCompiledDFGNodes(unsigned count) { m_numberOfCompiledDFGNodes.store(count, std::memory_order_relaxed); }
 
     FixedVector<BaselineUnlinkedCallLinkInfo> m_unlinkedCalls;
     FixedVector<BaselineUnlinkedPropertyInlineCache> m_unlinkedPropertyInlineCaches;
@@ -123,6 +125,7 @@ private:
     // The percentage of ValueProfile buckets that had a value in them.
     double m_fullnessRate { 0 };
     std::atomic<unsigned> m_numberOfCompiledFTLNodes { 0 };
+    std::atomic<unsigned> m_numberOfCompiledDFGNodes { 0 };
     uint8_t m_checksWithoutProfileGrowth { 0 };
 public:
     bool m_isShareable { true };

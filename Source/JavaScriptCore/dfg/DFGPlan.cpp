@@ -28,6 +28,7 @@
 
 #if ENABLE(DFG_JIT)
 
+#include "BaselineJITCode.h"
 #include "DFGArgumentsEliminationPhase.h"
 #include "DFGBackwardsPropagationPhase.h"
 #include "DFGByteCodeParser.h"
@@ -106,6 +107,40 @@ void dumpAndVerifyGraph(Graph& graph, const char* text, bool forceDump = false)
     }
     if (validationEnabled())
         validate(graph, modeForFinalValidate);
+}
+
+// Approximates what FTL lowering counts of the same graph: nodes that emit code.
+unsigned numberOfCodeGeneratingNodes(Graph& graph)
+{
+    unsigned count = 0;
+    for (BasicBlock* block : graph.blocksInNaturalOrder()) {
+        if (block->isExcludedFromFTLCodeSizeEstimation)
+            continue;
+        for (Node* node : *block) {
+            switch (node->op()) {
+            case JSConstant:
+            case DoubleConstant:
+            case Int52Constant:
+            case LazyJSConstant:
+            case MovHint:
+            case ZombieHint:
+            case ExitOK:
+            case Phantom:
+            case Check:
+            case CheckVarargs:
+            case Flush:
+            case PhantomLocal:
+            case LoopHint:
+            case SetArgumentDefinitely:
+            case SetArgumentMaybe:
+                break;
+            default:
+                ++count;
+                break;
+            }
+        }
+    }
+    return count;
 }
 
 NODELETE Profiler::CompilationKind profilerCompilationKindForMode(JITCompilationMode mode)
@@ -337,7 +372,15 @@ Plan::CompilationPath Plan::compileInThreadImpl()
             }
         }
         dumpAndVerifyGraph(dfg, "Graph after optimization:");
-        
+
+        // An FTL compilation that wants to inline this function before it has an FTL compilation of its own prices it
+        // by this count.
+        if (CodeBlock* baseline = m_codeBlock->alternative(); baseline && baseline->jitType() == JITType::BaselineJIT) {
+            unsigned numberOfCompiledDFGNodes = numberOfCodeGeneratingNodes(dfg);
+            SUPPRESS_MEMORY_UNSAFE_CAST static_cast<BaselineJITCode*>(baseline->jitCode().get())->setNumberOfCompiledDFGNodes(numberOfCompiledDFGNodes);
+            dataLogLnIf(Options::dumpFTLCodeSize(), "DFG: name:(", m_codeBlock->inferredNameWithHash(), "),nodes:(", numberOfCompiledDFGNodes, "),bytecodeCost:(", baseline->bytecodeCost(), ")");
+        }
+
         {
             CompilerTimingScope timingScope("DFG"_s, "machine code generation"_s);
 
