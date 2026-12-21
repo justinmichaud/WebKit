@@ -233,7 +233,7 @@ void ObjcFallbackObjectImp::finishCreation(JSGlobalObject* globalObject)
     Base::finishCreation(vm);
     ASSERT(inherits(info()));
     putDirect(vm, JSC::Identifiers::toPrimitiveSymbol(),
-        JSFunction::create(vm, globalObject, 0, "[Symbol.toPrimitive]"_s, convertObjCFallbackObjectToPrimitive, ImplementationVisibility::Public),
+        JSFunction::create(vm, globalObject, 1, "[Symbol.toPrimitive]"_s, convertObjCFallbackObjectToPrimitive, ImplementationVisibility::Public),
         static_cast<unsigned>(PropertyAttribute::DontEnum));
 }
 
