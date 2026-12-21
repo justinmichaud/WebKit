@@ -52,6 +52,6 @@ private:
     void finishCreation(VM&, JSGlobalObject*);
 };
 
-JSC_DECLARE_HOST_FUNCTION(asyncFromSyncIteratorPrototypeFuncNext);
+JSC_DECLARE_COMPILE_TIME_HOST_FUNCTION(asyncFromSyncIteratorPrototypeFuncNext);
 
 } // namespace JSC

@@ -149,13 +149,20 @@ $(JSC_BUILTINS_FILES_PATTERNS) : $(BUILTINS_GENERATOR_SCRIPTS) $(JavaScriptCore_
 
 OBJECT_LUT_HEADERS = \
     ArrayConstructor.lut.h \
+    ArrayPrototype.lut.h \
+    AsyncFromSyncIteratorPrototype.lut.h \
     AsyncGeneratorPrototype.lut.h \
+    AtomicsObject.lut.h \
     BigIntConstructor.lut.h \
     BigIntPrototype.lut.h \
     BooleanPrototype.lut.h \
+    ConsoleObject.lut.h \
     DateConstructor.lut.h \
     DatePrototype.lut.h \
+    ErrorConstructor.lut.h \
     ErrorPrototype.lut.h \
+    FinalizationRegistryPrototype.lut.h \
+    FunctionPrototype.lut.h \
     GeneratorPrototype.lut.h \
     IntlCollatorConstructor.lut.h \
     IntlCollatorPrototype.lut.h \
@@ -182,17 +189,30 @@ OBJECT_LUT_HEADERS = \
     JSDataViewPrototype.lut.h \
     JSGlobalObject.lut.h \
     JSIteratorHelperPrototype.lut.h \
+    JSIteratorPrototype.lut.h \
     JSONObject.lut.h \
     JSPromiseConstructor.lut.h \
     JSPromisePrototype.lut.h \
+    JSTypedArrayViewConstructor.lut.h \
+    JSTypedArrayViewPrototype.lut.h \
     JSWebAssembly.lut.h \
     MapConstructor.lut.h \
+    MapIteratorPrototype.lut.h \
+    MapPrototype.lut.h \
+    MathObject.lut.h \
     NumberConstructor.lut.h \
     NumberPrototype.lut.h \
     ObjectConstructor.lut.h \
+    ObjectPrototype.lut.h \
+    ProxyConstructor.lut.h \
     ReflectObject.lut.h \
     RegExpConstructor.lut.h \
+    RegExpPrototype.lut.h \
+    RegExpStringIteratorPrototype.lut.h \
+    SetIteratorPrototype.lut.h \
+    SetPrototype.lut.h \
     StringConstructor.lut.h \
+    StringIteratorPrototype.lut.h \
     StringPrototype.lut.h \
     SymbolConstructor.lut.h \
     SymbolPrototype.lut.h \
@@ -214,6 +234,9 @@ OBJECT_LUT_HEADERS = \
     TemporalPlainYearMonthPrototype.lut.h \
     TemporalZonedDateTimeConstructor.lut.h \
     TemporalZonedDateTimePrototype.lut.h \
+    WeakMapPrototype.lut.h \
+    WeakObjectRefPrototype.lut.h \
+    WeakSetPrototype.lut.h \
     WebAssemblyArrayConstructor.lut.h \
     WebAssemblyArrayPrototype.lut.h \
     WebAssemblyCompileErrorConstructor.lut.h \

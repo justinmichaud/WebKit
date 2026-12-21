@@ -79,6 +79,12 @@ static JSC_DECLARE_HOST_FUNCTION(stringProtoFuncToLocaleUpperCase);
 static JSC_DECLARE_HOST_FUNCTION(stringProtoFuncTrim);
 static JSC_DECLARE_HOST_FUNCTION(stringProtoFuncTrimStart);
 static JSC_DECLARE_HOST_FUNCTION(stringProtoFuncTrimEnd);
+
+// String.prototype.substring is kept by the global object for a fast path.
+static JSValue createStringPrototypeSubstring(VM&, JSObject* object)
+{
+    return object->realm()->stringProtoSubstringFunction();
+}
 static JSC_DECLARE_HOST_FUNCTION(stringProtoFuncStartsWith);
 static JSC_DECLARE_HOST_FUNCTION(stringProtoFuncEndsWith);
 static JSC_DECLARE_HOST_FUNCTION(stringProtoFuncIncludes);
@@ -159,6 +165,9 @@ const ClassInfo StringPrototype::s_info = { "String"_s, &StringObject::s_info, &
     strike            stringProtoFuncStrike            DontEnum|Function 0
     sub               stringProtoFuncSub               DontEnum|Function 0
     sup               stringProtoFuncSup               DontEnum|Function 0
+    substring         createStringPrototypeSubstring   DontEnum|PropertyCallback
+    trimStart         stringProtoFuncTrimStart         DontEnum|Function 0 StringPrototypeTrimStartIntrinsic
+    trimEnd           stringProtoFuncTrimEnd           DontEnum|Function 0 StringPrototypeTrimEndIntrinsic
 @end
 */
 
@@ -173,21 +182,16 @@ void StringPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
     Base::finishCreation(vm, jsEmptyString(vm));
     ASSERT(inherits(info()));
 
-    putDirectWithoutTransition(vm, Identifiers::substringAtom(), globalObject->stringProtoSubstringFunction(), static_cast<unsigned>(PropertyAttribute::DontEnum));
-    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(Identifiers::charCodeAtPrivateName(), stringProtoFuncCharCodeAt, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public, CharCodeAtIntrinsic);
-
-    JSFunction* trimStartFunction = JSFunction::create(vm, globalObject, 0, "trimStart"_s, stringProtoFuncTrimStart, ImplementationVisibility::Public, StringPrototypeTrimStartIntrinsic);
-    JSFunction* trimEndFunction = JSFunction::create(vm, globalObject, 0, "trimEnd"_s, stringProtoFuncTrimEnd, ImplementationVisibility::Public, StringPrototypeTrimEndIntrinsic);
-    putDirectWithoutTransition(vm, Identifiers::trimStartAtom(), trimStartFunction, static_cast<unsigned>(PropertyAttribute::DontEnum));
-    putDirectWithoutTransition(vm, Identifiers::trimEndAtom(), trimEndFunction, static_cast<unsigned>(PropertyAttribute::DontEnum));
-    putDirectWithoutTransition(vm, Identifiers::trimLeftAtom(), trimStartFunction, static_cast<unsigned>(PropertyAttribute::DontEnum));
-    putDirectWithoutTransition(vm, Identifiers::trimRightAtom(), trimEndFunction, static_cast<unsigned>(PropertyAttribute::DontEnum));
+    // Builtins use the same functions through private names, and trimLeft and trimRight are trimStart and trimEnd.
+    putDirectStaticPropertyAliasWithoutTransition(vm, *this, Identifiers::charCodeAtAtom(), Identifiers::charCodeAtPrivateName(), static_cast<unsigned>(PropertyAttribute::DontEnum));
+    putDirectStaticPropertyAliasWithoutTransition(vm, *this, Identifiers::trimStartAtom(), Identifiers::trimLeftAtom(), static_cast<unsigned>(PropertyAttribute::DontEnum));
+    putDirectStaticPropertyAliasWithoutTransition(vm, *this, Identifiers::trimEndAtom(), Identifiers::trimRightAtom(), static_cast<unsigned>(PropertyAttribute::DontEnum));
 
     JSFunction* iteratorFunction = globalObject->stringProtoSymbolIteratorFunction();
     putDirectWithoutTransition(vm, Identifiers::iteratorSymbol(), iteratorFunction, static_cast<unsigned>(PropertyAttribute::DontEnum));
 
-    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(Identifiers::substrPrivateName(), stringProtoFuncSubstr, static_cast<unsigned>(PropertyAttribute::DontEnum), 2, ImplementationVisibility::Public, StringPrototypeSubstrIntrinsic);
-    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(Identifiers::endsWithPrivateName(), stringProtoFuncEndsWith, static_cast<unsigned>(PropertyAttribute::DontEnum), 2, ImplementationVisibility::Public, StringPrototypeEndsWithIntrinsic);
+    putDirectStaticPropertyAliasWithoutTransition(vm, *this, Identifiers::substrAtom(), Identifiers::substrPrivateName(), static_cast<unsigned>(PropertyAttribute::DontEnum));
+    putDirectStaticPropertyAliasWithoutTransition(vm, *this, Identifiers::endsWithAtom(), Identifiers::endsWithPrivateName(), static_cast<unsigned>(PropertyAttribute::DontEnum));
 
     // The constructor will be added later, after StringConstructor has been built
 
@@ -300,7 +304,7 @@ void substituteBackreferences(StringBuilder& result, const String& replacement, 
     return substituteBackreferencesInline(result, replacement, source, ovector, reg);
 }
 
-JSC_DEFINE_HOST_FUNCTION(stringProtoFuncRepeatCharacter, (JSGlobalObject* globalObject, CallFrame* callFrame))
+JSC_DEFINE_COMPILE_TIME_HOST_FUNCTION(stringProtoFuncRepeatCharacter, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -895,7 +899,7 @@ JSC_DEFINE_HOST_FUNCTION(stringProtoFuncIndexOf, (JSGlobalObject* globalObject, 
     return stringIndexOfImpl(globalObject, callFrame);
 }
 
-JSC_DEFINE_HOST_FUNCTION(builtinStringIndexOfInternal, (JSGlobalObject* globalObject, CallFrame* callFrame))
+JSC_DEFINE_COMPILE_TIME_HOST_FUNCTION(builtinStringIndexOfInternal, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     ASSERT(callFrame->thisValue().isString());
     ASSERT(callFrame->argument(0).isString());
@@ -1646,7 +1650,7 @@ JSC_DEFINE_HOST_FUNCTION(stringProtoFuncSubstr, (JSGlobalObject* globalObject, C
     return JSValue::encode(jsSubstring(vm, uString, substringStart, substringLength));
 }
 
-JSC_DEFINE_HOST_FUNCTION(stringProtoFuncSubstring, (JSGlobalObject* globalObject, CallFrame* callFrame))
+JSC_DEFINE_COMPILE_TIME_HOST_FUNCTION(stringProtoFuncSubstring, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -2121,7 +2125,7 @@ JSC_DEFINE_HOST_FUNCTION(stringProtoFuncIncludes, (JSGlobalObject* globalObject,
     RELEASE_AND_RETURN(scope, stringIncludesImpl(globalObject, vm, string, search, positionArg));
 }
 
-JSC_DEFINE_HOST_FUNCTION(builtinStringIncludesInternal, (JSGlobalObject* globalObject, CallFrame* callFrame))
+JSC_DEFINE_COMPILE_TIME_HOST_FUNCTION(builtinStringIncludesInternal, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -2142,7 +2146,7 @@ JSC_DEFINE_HOST_FUNCTION(builtinStringIncludesInternal, (JSGlobalObject* globalO
     RELEASE_AND_RETURN(scope, stringIncludesImpl(globalObject, vm, string, search, positionArg));
 }
 
-JSC_DEFINE_HOST_FUNCTION(stringProtoFuncIterator, (JSGlobalObject* globalObject, CallFrame* callFrame))
+JSC_DEFINE_COMPILE_TIME_HOST_FUNCTION(stringProtoFuncIterator, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);

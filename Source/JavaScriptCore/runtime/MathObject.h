@@ -54,5 +54,7 @@ private:
 JSC_DECLARE_HOST_FUNCTION(mathProtoFuncAbs);
 JSC_DECLARE_HOST_FUNCTION(mathProtoFuncFloor);
 JSC_DECLARE_HOST_FUNCTION(mathProtoFuncMin);
+// The private @min used by builtins has a different length and implementation visibility.
+JSC_DECLARE_COMPILE_TIME_HOST_FUNCTION_FOR(mathPrivateFuncMin, mathProtoFuncMin);
 
 } // namespace JSC

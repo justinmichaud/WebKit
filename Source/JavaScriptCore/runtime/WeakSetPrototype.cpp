@@ -38,14 +38,27 @@ const ClassInfo WeakSetPrototype::s_info = { "WeakSet"_s, &Base::s_info, nullptr
 static JSC_DECLARE_HOST_FUNCTION(protoFuncWeakSetDelete);
 static JSC_DECLARE_HOST_FUNCTION(protoFuncWeakSetHas);
 
+} // namespace JSC
+
+/* Source for WeakSetPrototype.lut.h
+@begin weakSetPrototypeTable
+  delete    protoFuncWeakSetDelete   DontEnum|Function 1
+  has       protoFuncWeakSetHas      DontEnum|Function 1 JSWeakSetHasIntrinsic
+  add       protoFuncWeakSetAdd      DontEnum|Function 1 JSWeakSetAddIntrinsic
+@end
+*/
+
+#include "WeakSetPrototype.lut.h"
+
+namespace JSC {
+
 void WeakSetPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
 {
     Base::finishCreation(vm);
     ASSERT(inherits(info()));
 
-    JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::deleteAtom(), protoFuncWeakSetDelete, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
-    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(Identifiers::hasAtom(), protoFuncWeakSetHas, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public, JSWeakSetHasIntrinsic);
-    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(Identifiers::addAtom(), protoFuncWeakSetAdd, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public, JSWeakSetAddIntrinsic);
+    UNUSED_PARAM(globalObject);
+    JSC_REIFY_STATIC_PROPERTIES_EAGERLY(weakSetPrototypeTable);
 
     JSC_TO_STRING_TAG_WITHOUT_TRANSITION();
 }

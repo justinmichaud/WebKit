@@ -38,6 +38,19 @@ namespace JSC {
 static JSC_DECLARE_HOST_FUNCTION(constructTypedArrayView);
 static JSC_DECLARE_HOST_FUNCTION(typedArrayConstructorOf);
 
+} // namespace JSC
+
+/* Source for JSTypedArrayViewConstructor.lut.h
+@begin typedArrayConstructorTable
+  of     typedArrayConstructorOf   DontEnum|Function 0
+  from   JSBuiltin                 DontEnum|Function 1
+@end
+*/
+
+#include "JSTypedArrayViewConstructor.lut.h"
+
+namespace JSC {
+
 JSTypedArrayViewConstructor::JSTypedArrayViewConstructor(VM& vm, Structure* structure)
     : Base(vm, structure, constructTypedArrayView, constructTypedArrayView)
 {
@@ -51,8 +64,7 @@ void JSTypedArrayViewConstructor::finishCreation(VM& vm, JSGlobalObject* globalO
     putDirectWithoutTransition(vm, Identifiers::prototypeAtom(), prototype, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
     putDirectNonIndexAccessorWithoutTransition(vm, Identifiers::speciesSymbol(), globalObject->typedArraySpeciesGetterSetter(), PropertyAttribute::Accessor | PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum);
 
-    JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::ofAtom(), typedArrayConstructorOf, static_cast<unsigned>(PropertyAttribute::DontEnum), 0, ImplementationVisibility::Public);
-    JSC_BUILTIN_FUNCTION_WITHOUT_TRANSITION(Identifiers::fromAtom(), typedArrayConstructorFromCodeGenerator, static_cast<unsigned>(PropertyAttribute::DontEnum));
+    JSC_REIFY_STATIC_PROPERTIES_EAGERLY(typedArrayConstructorTable);
     globalObject->installTypedArrayConstructorSpeciesWatchpoint(this);
 }
 

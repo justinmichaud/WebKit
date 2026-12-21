@@ -35,13 +35,26 @@ const ClassInfo WeakObjectRefPrototype::s_info = { "WeakRef"_s, &Base::s_info, n
 
 static JSC_DECLARE_HOST_FUNCTION(protoFuncWeakRefDeref);
 
+} // namespace JSC
+
+/* Source for WeakObjectRefPrototype.lut.h
+@begin weakObjectRefPrototypeTable
+  deref    protoFuncWeakRefDeref   DontEnum|Function 0
+@end
+*/
+
+#include "WeakObjectRefPrototype.lut.h"
+
+namespace JSC {
+
 void WeakObjectRefPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
 {
     Base::finishCreation(vm);
     ASSERT(inherits(info()));
 
-    // FIXME: It wouldn't be hard to make this an intrinsic.
-    JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::derefAtom(), protoFuncWeakRefDeref, static_cast<unsigned>(PropertyAttribute::DontEnum), 0, ImplementationVisibility::Public);
+    UNUSED_PARAM(globalObject);
+    // FIXME: It wouldn't be hard to make deref an intrinsic.
+    JSC_REIFY_STATIC_PROPERTIES_EAGERLY(weakObjectRefPrototypeTable);
 
     JSC_TO_STRING_TAG_WITHOUT_TRANSITION();
 }

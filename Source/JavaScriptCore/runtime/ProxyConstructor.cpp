@@ -49,6 +49,18 @@ static JSC_DECLARE_HOST_FUNCTION(callProxy);
 static JSC_DECLARE_HOST_FUNCTION(constructProxyObject);
 static JSC_DECLARE_HOST_FUNCTION(makeRevocableProxy);
 
+} // namespace JSC
+
+/* Source for ProxyConstructor.lut.h
+@begin proxyConstructorTable
+  revocable   makeRevocableProxy   DontEnum|Function 2
+@end
+*/
+
+#include "ProxyConstructor.lut.h"
+
+namespace JSC {
+
 ProxyConstructor::ProxyConstructor(VM& vm, Structure* structure)
     : Base(vm, structure, callProxy, constructProxyObject)
 {
@@ -107,7 +119,8 @@ JSC_DEFINE_HOST_FUNCTION(makeRevocableProxy, (JSGlobalObject* globalObject, Call
 void ProxyConstructor::finishCreation(VM& vm, JSGlobalObject* globalObject)
 {
     Base::finishCreation(vm, 2, "Proxy"_s, PropertyAdditionMode::WithoutStructureTransition);
-    JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::revocableAtom(), makeRevocableProxy, static_cast<unsigned>(PropertyAttribute::DontEnum), 2, ImplementationVisibility::Public);
+    UNUSED_PARAM(globalObject);
+    JSC_REIFY_STATIC_PROPERTIES_EAGERLY(proxyConstructorTable);
 }
 
 JSC_DEFINE_HOST_FUNCTION(constructProxyObject, (JSGlobalObject* globalObject, CallFrame* callFrame))
