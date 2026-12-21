@@ -1073,7 +1073,7 @@ void JSGlobalObject::init(VM& vm)
     m_functionPrototype->addFunctionProperties(vm, this, &callFunction, &applyFunction, &hasInstanceSymbolFunction);
     m_objectProtoToStringFunction.initLater(
         [] (const Initializer<JSFunction>& init) {
-            init.set(JSFunction::create(init.vm, init.owner, 0, Identifiers::toStringAtom().string(), objectProtoFuncToString, ImplementationVisibility::Public, ObjectToStringIntrinsic));
+            init.set(JSFunction::create(init.vm, init.owner, objectProtoFuncToString));
         });
     m_arrayProtoToStringFunction.initLater(
         [] (const Initializer<JSFunction>& init) {

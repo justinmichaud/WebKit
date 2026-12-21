@@ -1142,6 +1142,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/ClonedArguments.h
     runtime/CodeSpecializationKind.h
     runtime/CompilationResult.h
+    runtime/CompileTimeHostFunctionList.h
     runtime/Completion.h
     runtime/Concurrency.h
     runtime/ConcurrentJSLock.h

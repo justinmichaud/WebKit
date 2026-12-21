@@ -344,7 +344,7 @@ public:
     void putDirectNonIndexAccessorWithoutTransition(VM&, PropertyName, GetterSetter*, unsigned attributes);
     bool putDirectAccessor(JSGlobalObject*, PropertyName, GetterSetter*, unsigned attributes);
     JS_EXPORT_PRIVATE bool putDirectCustomAccessor(VM&, PropertyName, JSValue, unsigned attributes);
-    void putDirectCustomGetterSetterWithoutTransition(VM&, PropertyName, JSValue, unsigned attributes);
+    JS_EXPORT_PRIVATE void putDirectCustomGetterSetterWithoutTransition(VM&, PropertyName, JSValue, unsigned attributes);
 
     bool putGetter(JSGlobalObject*, PropertyName, JSValue, unsigned attributes);
     bool putSetter(JSGlobalObject*, PropertyName, JSValue, unsigned attributes);
@@ -505,8 +505,14 @@ public:
     JS_EXPORT_PRIVATE bool putDirectNativeFunction(VM&, JSGlobalObject*, const PropertyName&, unsigned functionLength, NativeFunction, ImplementationVisibility, Intrinsic, const DOMJIT::Signature*, unsigned attributes);
     JS_EXPORT_PRIVATE void putDirectNativeFunctionWithoutTransition(VM&, JSGlobalObject*, const PropertyName&, unsigned functionLength, NativeFunction, ImplementationVisibility, Intrinsic, unsigned attributes);
 
+    // Installs a CompileTimeHostFunction, whose name must be the property's: "x", "get x" and "set x", with "[Symbol.x]"
+    // for a well-known symbol. Debug builds check that.
+    JS_EXPORT_PRIVATE JSFunction* putDirectNativeFunctionWithoutTransition(VM&, JSGlobalObject*, PropertyName, CompileTimeHostFunction, unsigned attributes);
+    JS_EXPORT_PRIVATE GetterSetter* putDirectNativeAccessorWithoutTransition(VM&, JSGlobalObject*, PropertyName, CompileTimeHostFunction getter, unsigned attributes);
+    JS_EXPORT_PRIVATE GetterSetter* putDirectNativeAccessorWithoutTransition(VM&, JSGlobalObject*, PropertyName, CompileTimeHostFunction getter, CompileTimeHostFunction setter, unsigned attributes);
+
     JS_EXPORT_PRIVATE JSFunction* putDirectBuiltinFunction(VM&, JSGlobalObject*, const PropertyName&, FunctionExecutable*, unsigned attributes);
-    JSFunction* putDirectBuiltinFunctionWithoutTransition(VM&, JSGlobalObject*, const PropertyName&, FunctionExecutable*, unsigned attributes);
+    JS_EXPORT_PRIVATE JSFunction* putDirectBuiltinFunctionWithoutTransition(VM&, JSGlobalObject*, const PropertyName&, FunctionExecutable*, unsigned attributes);
 
     JS_EXPORT_PRIVATE static bool defineOwnProperty(JSObject*, JSGlobalObject*, PropertyName, const PropertyDescriptor&, bool shouldThrow);
     bool createDataProperty(JSGlobalObject*, PropertyName, JSValue, bool shouldThrow);
@@ -552,6 +558,10 @@ public:
 
     bool staticPropertiesReified() { return structure()->staticPropertiesReified(); }
     void reifyAllStaticProperties(JSGlobalObject*);
+    // Puts every property of a static hash table now, during creation, as putDirectWithoutTransition would. The table
+    // must not be one of the class's static tables: a class that reifies its table eagerly does not register it in its
+    // ClassInfo, so lookups and structures of its instances are those of an object whose properties were put directly.
+    JS_EXPORT_PRIVATE void reifyStaticTableWithoutTransition(VM&, const HashTable&);
 
     JS_EXPORT_PRIVATE Butterfly* allocateMoreOutOfLineStorage(VM&, size_t oldSize, size_t newSize);
 
@@ -1354,6 +1364,21 @@ bool setterThatIgnoresPrototypeProperties(JSGlobalObject*, JSValue thisValue, JS
 
 #define JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(jsName, cppName, attributes, length, implementationVisibility) \
     JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(jsName, cppName, (attributes), (length), (implementationVisibility), JSC::NoIntrinsic)
+
+// As above, for a CompileTimeHostFunction: length, intrinsic, and the rest come from its entry in
+// JSC_FOR_EACH_COMPILE_TIME_HOST_FUNCTION, and jsName must be its name.
+#define JSC_COMPILE_TIME_NATIVE_FUNCTION_WITHOUT_TRANSITION(jsName, cppName, attributes) \
+    putDirectNativeFunctionWithoutTransition(vm, globalObject, (jsName), cppName, (attributes))
+
+// For a getter named "get x", installed as the accessor of x.
+#define JSC_COMPILE_TIME_NATIVE_GETTER_WITHOUT_TRANSITION(jsName, cppName, attributes) \
+    putDirectNativeAccessorWithoutTransition(vm, globalObject, (jsName), cppName, (attributes))
+
+// Reifies the class's static hash table now, during creation. To make the class's static properties lazy instead, remove
+// the call, register the table in the class's ClassInfo and add HasStaticPropertyTable to its StructureFlags.
+// Must come before anything that refers to a table entry, such as a private alias of one.
+#define JSC_REIFY_STATIC_PROPERTIES_EAGERLY(table) \
+    reifyStaticTableWithoutTransition(vm, (table))
 
 // Identical helpers but for builtins. Note that currently, we don't support builtins that are
 // also intrinsics, but we probably will do that eventually.

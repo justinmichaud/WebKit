@@ -90,6 +90,9 @@ while (<IN>) {
         if ($att =~ m/Function/) {
             push(@values, { "type" => "PropertyAttribute::Function", "function" => $val, "params" => (length($param) ? $param : ""), "intrinsic" => (length($intrinsic) ? $intrinsic : "NoIntrinsic") });
             #printf STDERR "WARNING: Number of arguments missing for $key/$val\n" if (length($param) == 0);
+        } elsif ($att =~ m/Accessor/ && !($att =~ m/CustomAccessor/)) {
+            # A native getter, an optional native setter (0 for none), and an optional intrinsic for the getter.
+            push(@values, { "type" => "PropertyAttribute::Accessor", "getter" => $val, "setter" => (length($param) && $param ne "0" ? $param : "nullptr"), "intrinsic" => (length($intrinsic) ? $intrinsic : "NoIntrinsic") });
         } elsif ($att =~ m/CellProperty/) {
             my $property = $val;
             push(@values, { "type" => "PropertyAttribute::CellProperty", "property" => $property });
@@ -390,6 +393,11 @@ sub output() {
                 $typeTag = "NativeFunction";
                 $firstValue = $values[$i]{"function"};
                 $secondValue = $values[$i]{"params"};
+                $intrinsic = $values[$i]{"intrinsic"};
+            } elsif ($values[$i]{"type"} eq "PropertyAttribute::Accessor") {
+                $typeTag = "Accessor";
+                $firstValue = $values[$i]{"getter"};
+                $secondValue = $values[$i]{"setter"};
                 $intrinsic = $values[$i]{"intrinsic"};
             } elsif ($values[$i]{"type"} eq "PropertyAttribute::Property") {
                 $typeTag = "GetterSetter";

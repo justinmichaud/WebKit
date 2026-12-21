@@ -884,12 +884,19 @@ bool JSObject::putInlineSlow(JSGlobalObject* globalObject, PropertyName property
                 hasProperty = true;
                 attributes = entry->value->attributes();
 
-                // FIXME: Remove this after we stop defaulting to CustomValue in static hash tables.
-                if (!(attributes & (PropertyAttribute::CustomAccessor | PropertyAttribute::BuiltinOrFunctionOrAccessorOrLazyPropertyOrConstant)))
-                    attributes |= PropertyAttribute::CustomValue;
+                if (attributes & PropertyAttribute::Accessor) {
+                    // The setter to call is the reified GetterSetter's, so reify it now. This runs no JS.
+                    reifyStaticProperty(vm, entry->table->classForThis, entry->table->valuesSpan(), propertyName, *entry->value, *obj);
+                    offset = obj->structure()->get(vm, propertyName, attributes);
+                    ASSERT(isValidOffset(offset));
+                } else {
+                    // FIXME: Remove this after we stop defaulting to CustomValue in static hash tables.
+                    if (!(attributes & (PropertyAttribute::CustomAccessor | PropertyAttribute::BuiltinOrFunctionOrAccessorOrLazyPropertyOrConstant)))
+                        attributes |= PropertyAttribute::CustomValue;
 
-                if (attributes & PropertyAttribute::CustomAccessorOrValue)
-                    customSetter = entry->value->propertyPutter();
+                    if (attributes & PropertyAttribute::CustomAccessorOrValue)
+                        customSetter = entry->value->propertyPutter();
+                }
             }
         }
 
@@ -3001,6 +3008,34 @@ bool JSObject::isExtensible(JSObject* obj, JSGlobalObject*)
     return obj->isStructureExtensible();
 }
 
+void JSObject::reifyStaticTableWithoutTransition(VM& vm, const HashTable& hashTable)
+{
+#if ASSERT_ENABLED
+    // A table in the ClassInfo would give the structure HasStaticPropertyTable, and every lookup that misses on this
+    // object would walk the class's tables, although they hold nothing that is not already reified.
+    for (const ClassInfo* info = classInfo(); info; info = info->parentClass)
+        ASSERT(info->staticPropHashTable != &hashTable);
+#endif
+
+    auto table = hashTable.valuesSpan();
+    for (auto& value : table) {
+        if (value.m_key.isNull())
+            continue;
+        unsigned attributes = value.attributes();
+        if ((attributes & PropertyAttribute::Function) && !(attributes & (PropertyAttribute::Builtin | PropertyAttribute::DOMJITFunction))) {
+            // Most rows are plain functions, whose executable is named with the key's atom, so one lookup serves both.
+            NativeExecutable* executable = vm.getHostFunction(table, value);
+            Identifier key = Identifier::fromString(vm, executable->name());
+            ASSERT(!isValidOffset(structure()->get(vm, key)));
+            putDirectWithoutTransition(vm, key, JSFunction::create(vm, realm(), executable), attributesForStructure(attributes));
+            continue;
+        }
+        Identifier key = Identifier::fromString(vm, vm.staticHashTableKey(table, value));
+        ASSERT(!isValidOffset(structure()->get(vm, key)));
+        reifyStaticProperty<StaticPropertyReifyMode::WithoutTransition>(vm, hashTable.classForThis, table, key, value, *this);
+    }
+}
+
 void JSObject::reifyAllStaticProperties(JSGlobalObject* globalObject)
 {
     VM& vm = globalObject->vm();
@@ -3026,7 +3061,7 @@ void JSObject::reifyAllStaticProperties(JSGlobalObject* globalObject)
             auto key = Identifier::fromString(vm, value.m_key);
             PropertyOffset offset = getDirectOffset(vm, key, attributes);
             if (!isValidOffset(offset))
-                reifyStaticProperty(vm, hashTable->classForThis, key, value, *this);
+                reifyStaticProperty(vm, hashTable->classForThis, hashTable->valuesSpan(), key, value, *this);
         }
     }
 
@@ -3727,6 +3762,44 @@ void JSObject::putDirectNativeFunctionWithoutTransition(VM& vm, JSGlobalObject* 
     ASSERT(name);
     JSFunction* function = JSFunction::create(vm, globalObject, functionLength, name, nativeFunction, implementationVisibility, intrinsic);
     putDirectWithoutTransition(vm, propertyName, function, attributes);
+}
+
+#if ASSERT_ENABLED
+// A CompileTimeHostFunction is named after the property it is installed as: "x", or "get x" and "set x" for an accessor,
+// with "[Symbol.x]" for a well-known symbol.
+static bool compileTimeHostFunctionIsNamedAfter(PropertyName propertyName, CompileTimeHostFunction function, ASCIILiteral prefix)
+{
+    auto* uid = propertyName.uid();
+    if (!uid)
+        return false;
+    String expected = uid->isSymbol() ? makeString(prefix, '[', StringView(*uid), ']') : makeString(prefix, StringView(*uid));
+    return expected == function.name();
+}
+#endif
+
+JSFunction* JSObject::putDirectNativeFunctionWithoutTransition(VM& vm, JSGlobalObject* globalObject, PropertyName propertyName, CompileTimeHostFunction nativeFunction, unsigned attributes)
+{
+    ASSERT(compileTimeHostFunctionIsNamedAfter(propertyName, nativeFunction, ""_s));
+    JSFunction* function = JSFunction::create(vm, globalObject, nativeFunction);
+    putDirectWithoutTransition(vm, propertyName, function, attributes);
+    return function;
+}
+
+GetterSetter* JSObject::putDirectNativeAccessorWithoutTransition(VM& vm, JSGlobalObject* globalObject, PropertyName propertyName, CompileTimeHostFunction getter, unsigned attributes)
+{
+    ASSERT(compileTimeHostFunctionIsNamedAfter(propertyName, getter, "get "_s));
+    GetterSetter* accessor = GetterSetter::create(vm, globalObject, JSFunction::create(vm, globalObject, getter), nullptr);
+    putDirectNonIndexAccessorWithoutTransition(vm, propertyName, accessor, attributes | PropertyAttribute::Accessor);
+    return accessor;
+}
+
+GetterSetter* JSObject::putDirectNativeAccessorWithoutTransition(VM& vm, JSGlobalObject* globalObject, PropertyName propertyName, CompileTimeHostFunction getter, CompileTimeHostFunction setter, unsigned attributes)
+{
+    ASSERT(compileTimeHostFunctionIsNamedAfter(propertyName, getter, "get "_s));
+    ASSERT(compileTimeHostFunctionIsNamedAfter(propertyName, setter, "set "_s));
+    GetterSetter* accessor = GetterSetter::create(vm, globalObject, JSFunction::create(vm, globalObject, getter), JSFunction::create(vm, globalObject, setter));
+    putDirectNonIndexAccessorWithoutTransition(vm, propertyName, accessor, attributes | PropertyAttribute::Accessor);
+    return accessor;
 }
 
 JSFunction* JSObject::putDirectBuiltinFunction(VM& vm, JSGlobalObject* globalObject, const PropertyName& propertyName, FunctionExecutable* functionExecutable, unsigned attributes)
