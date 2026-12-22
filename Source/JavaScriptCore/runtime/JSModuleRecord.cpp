@@ -172,7 +172,7 @@ ModuleProgramExecutable* JSModuleRecord::getOrMakeExecutable(JSGlobalObject* glo
         SourceProfiler::profile(SourceProfiler::Type::Module, sourceCode());
 
     dataLogLnIf(JSModuleRecordInternal::verbose, "Loader [get bytecode] ", moduleKey());
-    executable = ModuleProgramExecutable::tryCreate(globalObject, sourceCode());
+    executable = ModuleProgramExecutable::tryCreate(globalObject, *this);
     RETURN_IF_EXCEPTION(scope, nullptr);
     m_moduleProgramExecutable.set(vm, this, executable);
 

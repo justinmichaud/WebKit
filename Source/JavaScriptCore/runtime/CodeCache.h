@@ -97,11 +97,19 @@ public:
     template<typename UnlinkedCodeBlockType>
     UnlinkedCodeBlockType* findCacheAndUpdateAge(VM& vm, const SourceCodeKey& key)
     {
+        if (UnlinkedCodeBlockType* codeBlock = findInMemoryAndUpdateAge<UnlinkedCodeBlockType>(key))
+            return codeBlock;
+        return fetchFromDisk<UnlinkedCodeBlockType>(vm, key);
+    }
+
+    template<typename UnlinkedCodeBlockType>
+    UnlinkedCodeBlockType* findInMemoryAndUpdateAge(const SourceCodeKey& key)
+    {
         prune();
 
         iterator findResult = m_map.find(key);
         if (findResult == m_map.end())
-            return fetchFromDisk<UnlinkedCodeBlockType>(vm, key);
+            return nullptr;
 
         int64_t age = m_age - findResult->value.age;
         if (age > m_capacity) {
@@ -151,19 +159,6 @@ public:
 
     int64_t age() { return m_age; }
 
-private:
-    template<typename UnlinkedCodeBlockType>
-    UnlinkedCodeBlockType* fetchFromDiskImpl(VM& vm, const SourceCodeKey& key)
-    {
-        RefPtr<CachedBytecode> cachedBytecode = key.source().provider().cachedBytecode();
-        if (!cachedBytecode || !cachedBytecode->size()) {
-            dataLogLnIf(CodeCacheInternal::verbose, "BytecodeCache: [disk miss] no cached bytecode for ", key.source().provider().sourceURL());
-            return nullptr;
-        }
-        dataLogLnIf(CodeCacheInternal::verbose, "BytecodeCache: [disk lookup] decoding ", cachedBytecode->size(), " bytes for ", key.source().provider().sourceURL());
-        return decodeCodeBlock<UnlinkedCodeBlockType>(vm, key, *cachedBytecode);
-    }
-
     template<typename UnlinkedCodeBlockType>
     UnlinkedCodeBlockType* fetchFromDisk(VM& vm, const SourceCodeKey& key)
     {
@@ -179,6 +174,19 @@ private:
             UNUSED_PARAM(key);
             return nullptr;
         }
+    }
+
+private:
+    template<typename UnlinkedCodeBlockType>
+    UnlinkedCodeBlockType* fetchFromDiskImpl(VM& vm, const SourceCodeKey& key)
+    {
+        RefPtr<CachedBytecode> cachedBytecode = key.source().provider().cachedBytecode();
+        if (!cachedBytecode || !cachedBytecode->size()) {
+            dataLogLnIf(CodeCacheInternal::verbose, "BytecodeCache: [disk miss] no cached bytecode for ", key.source().provider().sourceURL());
+            return nullptr;
+        }
+        dataLogLnIf(CodeCacheInternal::verbose, "BytecodeCache: [disk lookup] decoding ", cachedBytecode->size(), " bytes for ", key.source().provider().sourceURL());
+        return decodeCodeBlock<UnlinkedCodeBlockType>(vm, key, *cachedBytecode);
     }
 
     // This constant factor biases cache capacity toward allowing a minimum
@@ -230,6 +238,8 @@ public:
     UnlinkedEvalCodeBlock* getUnlinkedEvalCodeBlock(VM&, IndirectEvalExecutable*, const SourceCode&, OptionSet<CodeGenerationMode>, ParserError&, EvalContextType);
     UnlinkedModuleProgramCodeBlock* getUnlinkedModuleProgramCodeBlock(VM&, ModuleProgramExecutable*, const SourceCode&, OptionSet<CodeGenerationMode>, ParserError&);
     UnlinkedFunctionExecutable* getUnlinkedGlobalFunctionExecutable(VM&, const Identifier&, const SourceCode&, LexicallyScopedFeatures, OptionSet<CodeGenerationMode>, std::optional<int> functionConstructorParametersEndPosition, ParserError&);
+    // The analysis of a module whose code block is already cached, in memory or on disk.
+    RefPtr<UnlinkedModuleRecord> getUnlinkedModuleRecord(VM&, const SourceCode&, OptionSet<CodeGenerationMode>);
 
     void updateCache(const UnlinkedFunctionExecutable*, const SourceCode&, CodeSpecializationKind, const UnlinkedFunctionCodeBlock*);
 

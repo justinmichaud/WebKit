@@ -26,6 +26,7 @@
 #pragma once
 
 #include <JavaScriptCore/UnlinkedGlobalCodeBlock.h>
+#include <JavaScriptCore/UnlinkedModuleRecord.h>
 
 namespace JSC {
 
@@ -87,6 +88,11 @@ public:
     void setVariableDeclarations(const VariableEnvironment& environment) { m_varDeclarations = environment; }
     const VariableEnvironment& variableDeclarations() const LIFETIME_BOUND { return m_varDeclarations; }
 
+    // The analysis of the module this code block was generated from. It is cached with the code block so
+    // that a module whose bytecode is cached does not need to be parsed for analysis either.
+    UnlinkedModuleRecord* moduleRecord() const { return m_moduleRecord.get(); }
+    void setModuleRecord(Ref<UnlinkedModuleRecord>&& moduleRecord) { m_moduleRecord = WTF::move(moduleRecord); }
+
 private:
     friend CachedModuleCodeBlock;
 
@@ -99,6 +105,7 @@ private:
 
     VariableEnvironment m_varDeclarations;
     int m_moduleEnvironmentSymbolTableConstantRegisterOffset { 0 };
+    RefPtr<UnlinkedModuleRecord> m_moduleRecord;
 
 public:
     inline static Structure* createStructure(VM&, JSGlobalObject*, JSValue);

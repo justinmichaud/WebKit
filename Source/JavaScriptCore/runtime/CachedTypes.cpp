@@ -41,6 +41,7 @@
 #include "UnlinkedEvalCodeBlock.h"
 #include "UnlinkedFunctionCodeBlock.h"
 #include "UnlinkedMetadataTableInlines.h"
+#include "UnlinkedModuleRecord.h"
 #include "UnlinkedModuleProgramCodeBlock.h"
 #include "UnlinkedProgramCodeBlock.h"
 #include "VariableEnvironmentInlines.h"
@@ -2125,6 +2126,127 @@ private:
     CachedVariableEnvironment m_lexicalDeclarations;
 };
 
+class CachedModuleRequest : public CachedObject<AbstractModuleRecord::ModuleRequest> {
+public:
+    void encode(Encoder& encoder, const AbstractModuleRecord::ModuleRequest& request)
+    {
+        m_specifier.encode(encoder, request.m_specifier);
+        m_hasAttributes = !!request.m_attributes;
+        m_attributesType = m_hasAttributes ? request.m_attributes->type() : ScriptFetchParameters::Type::None;
+        m_phase = request.m_phase;
+    }
+
+    void decode(Decoder& decoder, AbstractModuleRecord::ModuleRequest& request) const
+    {
+        request.m_specifier = m_specifier.decode(decoder);
+        // The analyzer only ever attaches plain ScriptFetchParameters, which carry nothing but a type.
+        if (m_hasAttributes)
+            request.m_attributes = ScriptFetchParameters::create(m_attributesType);
+        request.m_phase = m_phase;
+    }
+
+private:
+    CachedIdentifier m_specifier;
+    bool m_hasAttributes;
+    ScriptFetchParameters::Type m_attributesType;
+    AbstractModuleRecord::ModulePhase m_phase;
+};
+
+class CachedImportEntry : public CachedObject<AbstractModuleRecord::ImportEntry> {
+public:
+    void encode(Encoder& encoder, const AbstractModuleRecord::ImportEntry& entry)
+    {
+        m_type = entry.type;
+        m_phase = entry.phase;
+        m_moduleRequestType = entry.moduleRequestType;
+        m_moduleRequest.encode(encoder, entry.moduleRequest);
+        m_importName.encode(encoder, entry.importName);
+        m_localName.encode(encoder, entry.localName);
+    }
+
+    void decode(Decoder& decoder, AbstractModuleRecord::ImportEntry& entry) const
+    {
+        entry.type = m_type;
+        entry.phase = m_phase;
+        entry.moduleRequestType = m_moduleRequestType;
+        entry.moduleRequest = m_moduleRequest.decode(decoder);
+        entry.importName = m_importName.decode(decoder);
+        entry.localName = m_localName.decode(decoder);
+    }
+
+private:
+    AbstractModuleRecord::ImportEntryType m_type;
+    AbstractModuleRecord::ModulePhase m_phase;
+    ScriptFetchParameters::Type m_moduleRequestType;
+    CachedIdentifier m_moduleRequest;
+    CachedIdentifier m_importName;
+    CachedIdentifier m_localName;
+};
+
+class CachedExportEntry : public CachedObject<AbstractModuleRecord::ExportEntry> {
+public:
+    void encode(Encoder& encoder, const AbstractModuleRecord::ExportEntry& entry)
+    {
+        m_type = entry.type;
+        m_moduleRequestType = entry.moduleRequestType;
+        m_exportName.encode(encoder, entry.exportName);
+        m_moduleName.encode(encoder, entry.moduleName);
+        m_importName.encode(encoder, entry.importName);
+        m_localName.encode(encoder, entry.localName);
+    }
+
+    void decode(Decoder& decoder, AbstractModuleRecord::ExportEntry& entry) const
+    {
+        entry.type = m_type;
+        entry.moduleRequestType = m_moduleRequestType;
+        entry.exportName = m_exportName.decode(decoder);
+        entry.moduleName = m_moduleName.decode(decoder);
+        entry.importName = m_importName.decode(decoder);
+        entry.localName = m_localName.decode(decoder);
+    }
+
+private:
+    AbstractModuleRecord::ExportEntry::Type m_type;
+    ScriptFetchParameters::Type m_moduleRequestType;
+    CachedIdentifier m_exportName;
+    CachedIdentifier m_moduleName;
+    CachedIdentifier m_importName;
+    CachedIdentifier m_localName;
+};
+
+class CachedUnlinkedModuleRecord : public CachedObject<UnlinkedModuleRecord> {
+public:
+    void encode(Encoder& encoder, const UnlinkedModuleRecord& moduleRecord)
+    {
+        m_features = moduleRecord.m_features;
+        m_hasTLA = moduleRecord.m_hasTLA;
+        m_requestedModules.encode(encoder, moduleRecord.m_requestedModules);
+        m_importEntries.encode(encoder, moduleRecord.m_importEntries);
+        m_exportEntries.encode(encoder, moduleRecord.m_exportEntries);
+        m_starExportEntries.encode(encoder, moduleRecord.m_starExportEntries);
+    }
+
+    UnlinkedModuleRecord* decode(Decoder& decoder) const
+    {
+        Ref moduleRecord = adoptRef(*new UnlinkedModuleRecord);
+        moduleRecord->m_features = m_features;
+        moduleRecord->m_hasTLA = m_hasTLA;
+        m_requestedModules.decode(decoder, moduleRecord->m_requestedModules);
+        m_importEntries.decode(decoder, moduleRecord->m_importEntries);
+        m_exportEntries.decode(decoder, moduleRecord->m_exportEntries);
+        m_starExportEntries.decode(decoder, moduleRecord->m_starExportEntries);
+        return &moduleRecord.leakRef();
+    }
+
+private:
+    CodeFeatures m_features;
+    bool m_hasTLA;
+    CachedVector<CachedModuleRequest> m_requestedModules;
+    CachedVector<CachedImportEntry> m_importEntries;
+    CachedVector<CachedExportEntry> m_exportEntries;
+    CachedVector<CachedPair<CachedIdentifier, ScriptFetchParameters::Type>> m_starExportEntries;
+};
+
 class CachedModuleCodeBlock : public CachedGlobalCodeBlock<UnlinkedModuleProgramCodeBlock> {
     using Base = CachedGlobalCodeBlock<UnlinkedModuleProgramCodeBlock>;
 
@@ -2134,6 +2256,7 @@ public:
         Base::encode(encoder, codeBlock);
         m_varDeclarations.encode(encoder, codeBlock.m_varDeclarations);
         m_moduleEnvironmentSymbolTableConstantRegisterOffset = codeBlock.m_moduleEnvironmentSymbolTableConstantRegisterOffset;
+        m_moduleRecord.encode(encoder, codeBlock.m_moduleRecord);
     }
 
     UnlinkedModuleProgramCodeBlock* decode(Decoder& decoder) const
@@ -2143,12 +2266,14 @@ public:
         Base::decode(decoder, *codeBlock);
         m_varDeclarations.decode(decoder, codeBlock->m_varDeclarations);
         codeBlock->m_moduleEnvironmentSymbolTableConstantRegisterOffset = m_moduleEnvironmentSymbolTableConstantRegisterOffset;
+        codeBlock->m_moduleRecord = m_moduleRecord.decode(decoder);
         return codeBlock;
     }
 
 private:
     CachedVariableEnvironment m_varDeclarations;
     int m_moduleEnvironmentSymbolTableConstantRegisterOffset;
+    CachedRefPtr<CachedUnlinkedModuleRecord> m_moduleRecord;
 };
 
 class CachedEvalCodeBlock : public CachedGlobalCodeBlock<UnlinkedEvalCodeBlock> {

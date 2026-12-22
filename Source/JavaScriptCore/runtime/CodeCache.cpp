@@ -31,6 +31,7 @@
 #include "IndirectEvalExecutable.h"
 #include "ModuleProgramExecutable.h"
 #include "ProgramExecutable.h"
+#include "UnlinkedModuleRecord.h"
 #include "VariableEnvironmentInlines.h"
 #include <wtf/TZoneMallocInlines.h>
 
@@ -150,6 +151,16 @@ UnlinkedModuleProgramCodeBlock* recursivelyGenerateUnlinkedCodeBlockForModulePro
     return recursivelyGenerateUnlinkedCodeBlock<UnlinkedModuleProgramCodeBlock>(vm, source, lexicallyScopedFeatures, scriptMode, codeGenerationMode, error, evalContextType);
 }
 
+// The key a ModuleProgramExecutable's code block is cached under. Its constructor fixes everything
+// but the source and the code generation mode.
+static SourceCodeKey moduleProgramSourceCodeKey(const SourceCode& source, OptionSet<CodeGenerationMode> codeGenerationMode)
+{
+    return SourceCodeKey(
+        source, String(), SourceCodeType::ModuleType, StrictModeLexicallyScopedFeature, JSParserScriptMode::Module,
+        DerivedContextType::None, EvalContextType::None, false, codeGenerationMode,
+        std::nullopt);
+}
+
 template <class UnlinkedCodeBlockType, class ExecutableType>
 UnlinkedCodeBlockType* CodeCache::getUnlinkedGlobalCodeBlock(VM& vm, ExecutableType* executable, const SourceCode& source, JSParserScriptMode scriptMode, OptionSet<CodeGenerationMode> codeGenerationMode, ParserError& error, EvalContextType evalContextType)
 {
@@ -159,6 +170,9 @@ UnlinkedCodeBlockType* CodeCache::getUnlinkedGlobalCodeBlock(VM& vm, ExecutableT
         source, String(), CacheTypes<UnlinkedCodeBlockType>::codeType, executable->lexicallyScopedFeatures(), scriptMode,
         derivedContextType, evalContextType, isArrowFunctionContext, codeGenerationMode,
         std::nullopt);
+    if constexpr (std::is_same_v<ExecutableType, ModuleProgramExecutable>)
+        ASSERT(key == moduleProgramSourceCodeKey(source, codeGenerationMode));
+
     UnlinkedCodeBlockType* unlinkedCodeBlock = m_sourceCode.findCacheAndUpdateAge<UnlinkedCodeBlockType>(vm, key);
     if (unlinkedCodeBlock && Options::useCodeCache()) {
         dataLogLnIf(CodeCacheInternal::verbose, "BytecodeCache: [hit] using cached ", UnlinkedCodeBlockType::info()->className, " for ", source.provider()->sourceURL());
@@ -172,6 +186,10 @@ UnlinkedCodeBlockType* CodeCache::getUnlinkedGlobalCodeBlock(VM& vm, ExecutableT
 
     dataLogLnIf(CodeCacheInternal::verbose, "BytecodeCache: [miss] parsing and generating ", UnlinkedCodeBlockType::info()->className, " for ", source.provider()->sourceURL());
     unlinkedCodeBlock = generateUnlinkedCodeBlock<UnlinkedCodeBlockType, ExecutableType>(vm, executable, source, scriptMode, codeGenerationMode, error, evalContextType);
+    if constexpr (std::is_same_v<ExecutableType, ModuleProgramExecutable>) {
+        if (unlinkedCodeBlock)
+            unlinkedCodeBlock->setModuleRecord(executable->unlinkedModuleRecord());
+    }
 
     if (unlinkedCodeBlock && Options::useCodeCache()) {
         m_sourceCode.addCache(key, SourceCodeValue(vm, unlinkedCodeBlock, m_sourceCode.age()));
@@ -259,6 +277,22 @@ UnlinkedFunctionExecutable* CodeCache::getUnlinkedGlobalFunctionExecutable(VM& v
     if (Options::useCodeCache())
         m_sourceCode.addCache(key, SourceCodeValue(vm, functionExecutable, m_sourceCode.age()));
     return functionExecutable;
+}
+
+RefPtr<UnlinkedModuleRecord> CodeCache::getUnlinkedModuleRecord(VM& vm, const SourceCode& source, OptionSet<CodeGenerationMode> codeGenerationMode)
+{
+    if (!Options::useCodeCache())
+        return nullptr;
+    SourceCodeKey key = moduleProgramSourceCodeKey(source, codeGenerationMode);
+    UnlinkedModuleProgramCodeBlock* unlinkedCodeBlock = m_sourceCode.findInMemoryAndUpdateAge<UnlinkedModuleProgramCodeBlock>(key);
+    if (!unlinkedCodeBlock) {
+        unlinkedCodeBlock = m_sourceCode.fetchFromDisk<UnlinkedModuleProgramCodeBlock>(vm, key);
+        if (!unlinkedCodeBlock)
+            return nullptr;
+        // Keep it so that the executable that links this module finds it here instead of decoding it again.
+        m_sourceCode.addCache(key, SourceCodeValue(vm, unlinkedCodeBlock, m_sourceCode.age()));
+    }
+    return unlinkedCodeBlock->moduleRecord();
 }
 
 void CodeCache::updateCache(const UnlinkedFunctionExecutable* executable, const SourceCode& parentSource, CodeSpecializationKind kind, const UnlinkedFunctionCodeBlock* codeBlock)

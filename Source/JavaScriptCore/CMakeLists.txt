@@ -1533,6 +1533,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/Uint32Array.h
     runtime/Uint8Array.h
     runtime/Uint8ClampedArray.h
+    runtime/UnlinkedModuleRecord.h
     runtime/VarOffset.h
     runtime/VM.h
     runtime/VMEntryScope.h

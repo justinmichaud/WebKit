@@ -28,15 +28,18 @@
 
 #include "CodeCache.h"
 #include "Debugger.h"
+#include "JSModuleRecord.h"
+#include "UnlinkedModuleRecord.h"
 
 namespace JSC {
 
 const ClassInfo ModuleProgramExecutable::s_info = { "ModuleProgramExecutable"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(ModuleProgramExecutable) };
 
-ModuleProgramExecutable::ModuleProgramExecutable(JSGlobalObject* globalObject, const SourceCode& source)
-    : Base(globalObject->vm().moduleProgramExecutableStructure.get(), globalObject->vm(), source, StrictModeLexicallyScopedFeature, DerivedContextType::None, false, false, EvalContextType::None, NoIntrinsic)
+ModuleProgramExecutable::ModuleProgramExecutable(JSGlobalObject* globalObject, const JSModuleRecord& moduleRecord)
+    : Base(globalObject->vm().moduleProgramExecutableStructure.get(), globalObject->vm(), moduleRecord.sourceCode(), StrictModeLexicallyScopedFeature, DerivedContextType::None, false, false, EvalContextType::None, NoIntrinsic)
+    , m_unlinkedModuleRecord(UnlinkedModuleRecord::create(globalObject->vm(), moduleRecord))
 {
-    ASSERT(source.provider()->sourceType() == SourceProviderSourceType::Module);
+    ASSERT(source().provider()->sourceType() == SourceProviderSourceType::Module);
     VM& vm = globalObject->vm();
     if (vm.typeProfiler() || vm.controlFlowProfiler())
         vm.functionHasExecutedCache()->insertUnexecutedRange(sourceID(), typeProfilingStartOffset(), typeProfilingEndOffset());
@@ -71,12 +74,12 @@ UnlinkedModuleProgramCodeBlock* ModuleProgramExecutable::getUnlinkedCodeBlock(JS
     RELEASE_AND_RETURN(throwScope, unlinkedModuleProgramCode);
 }
 
-ModuleProgramExecutable* ModuleProgramExecutable::tryCreate(JSGlobalObject* globalObject, const SourceCode& source)
+ModuleProgramExecutable* ModuleProgramExecutable::tryCreate(JSGlobalObject* globalObject, const JSModuleRecord& moduleRecord)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    ModuleProgramExecutable* executable = new (NotNull, allocateCell<ModuleProgramExecutable>(vm)) ModuleProgramExecutable(globalObject, source);
+    ModuleProgramExecutable* executable = new (NotNull, allocateCell<ModuleProgramExecutable>(vm)) ModuleProgramExecutable(globalObject, moduleRecord);
     executable->finishCreation(vm);
     executable->getUnlinkedCodeBlock(globalObject); // This generates and binds unlinked code block.
     RETURN_IF_EXCEPTION(scope, nullptr);
