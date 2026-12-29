@@ -27,6 +27,7 @@
 
 #include <JavaScriptCore/JSCast.h>
 #include <JavaScriptCore/ParserModes.h>
+#include <JavaScriptCore/UnlinkedModuleRecord.h>
 #include <JavaScriptCore/VariableEnvironment.h>
 #include <wtf/FileSystem.h>
 #include <wtf/HashMap.h>
@@ -77,6 +78,8 @@ protected:
     ptrdiff_t m_offset;
 };
 
+class UnlinkedModuleProgramCodeBlock;
+
 class Decoder : public RefCounted<Decoder> {
     WTF_MAKE_NONCOPYABLE(Decoder);
 
@@ -111,16 +114,25 @@ private:
     const RefPtr<SourceProvider> m_provider;
 };
 
+// For a program's code block. A module's is encoded by encodeModule(), with the import dependency analysis.
 JS_EXPORT_PRIVATE RefPtr<CachedBytecode> encodeCodeBlock(VM&, const SourceCodeKey&, const UnlinkedCodeBlock*);
 JS_EXPORT_PRIVATE RefPtr<CachedBytecode> encodeCodeBlock(VM&, const SourceCodeKey&, const UnlinkedCodeBlock*, FileSystem::FileHandle&, BytecodeCacheError&);
-
-UnlinkedCodeBlock* decodeCodeBlockImpl(VM&, const SourceCodeKey&, Ref<CachedBytecode>);
+JS_EXPORT_PRIVATE RefPtr<CachedBytecode> encodeModule(VM&, const SourceCodeKey&, const UnlinkedModuleProgramCodeBlock&, const UnlinkedModuleRecord&);
+JS_EXPORT_PRIVATE RefPtr<CachedBytecode> encodeModule(VM&, const SourceCodeKey&, const UnlinkedModuleProgramCodeBlock&, const UnlinkedModuleRecord&, FileSystem::FileHandle&, BytecodeCacheError&);
 
 template<typename UnlinkedCodeBlockType>
-UnlinkedCodeBlockType* decodeCodeBlock(VM& vm, const SourceCodeKey& key, Ref<CachedBytecode> cachedBytecode)
-{
-    return uncheckedDowncast<UnlinkedCodeBlockType>(decodeCodeBlockImpl(vm, key, WTF::move(cachedBytecode)));
-}
+struct DecodedCodeBlock {
+    UnlinkedCodeBlockType* codeBlock;
+};
+
+template<>
+struct DecodedCodeBlock<UnlinkedModuleProgramCodeBlock> {
+    UnlinkedModuleProgramCodeBlock* codeBlock;
+    Ref<const UnlinkedModuleRecord> moduleRecord;
+};
+
+template<typename UnlinkedCodeBlockType>
+std::optional<DecodedCodeBlock<UnlinkedCodeBlockType>> decodeCodeBlock(VM&, const SourceCodeKey&, Ref<CachedBytecode>);
 
 JS_EXPORT_PRIVATE RefPtr<CachedBytecode> encodeFunctionCodeBlock(VM&, const UnlinkedFunctionCodeBlock*, BytecodeCacheError&);
 

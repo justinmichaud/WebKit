@@ -150,6 +150,25 @@ UnlinkedModuleProgramCodeBlock* recursivelyGenerateUnlinkedCodeBlockForModulePro
     return recursivelyGenerateUnlinkedCodeBlock<UnlinkedModuleProgramCodeBlock>(vm, source, lexicallyScopedFeatures, scriptMode, codeGenerationMode, error, evalContextType);
 }
 
+template<typename UnlinkedCodeBlockType>
+static void addToCache(CodeCacheMap& cache, VM& vm, const SourceCodeKey& key, UnlinkedCodeBlockType* codeBlock, ScriptExecutable*)
+{
+    cache.addCache(key, SourceCodeValue(vm, codeBlock, cache.age()));
+    key.source().provider().cacheBytecode([&] {
+        return encodeCodeBlock(vm, key, codeBlock);
+    });
+}
+
+// A module's code block is cached with the analysis of its source for a future cache hit.
+static void addToCache(CodeCacheMap& cache, VM& vm, const SourceCodeKey& key, UnlinkedModuleProgramCodeBlock* codeBlock, ModuleProgramExecutable* executable)
+{
+    Ref<const UnlinkedModuleRecord> moduleRecord = executable->unlinkedModuleRecord();
+    cache.addCache(key, SourceCodeValue(vm, codeBlock, cache.age(), moduleRecord.copyRef()));
+    key.source().provider().cacheBytecode([&] {
+        return encodeModule(vm, key, *codeBlock, moduleRecord);
+    });
+}
+
 template <class UnlinkedCodeBlockType, class ExecutableType>
 UnlinkedCodeBlockType* CodeCache::getUnlinkedGlobalCodeBlock(VM& vm, ExecutableType* executable, const SourceCode& source, JSParserScriptMode scriptMode, OptionSet<CodeGenerationMode> codeGenerationMode, ParserError& error, EvalContextType evalContextType)
 {
@@ -160,6 +179,11 @@ UnlinkedCodeBlockType* CodeCache::getUnlinkedGlobalCodeBlock(VM& vm, ExecutableT
         derivedContextType, evalContextType, isArrowFunctionContext, codeGenerationMode,
         std::nullopt);
     UnlinkedCodeBlockType* unlinkedCodeBlock = m_sourceCode.findCacheAndUpdateAge<UnlinkedCodeBlockType>(vm, key);
+
+    if constexpr (!std::is_same_v<UnlinkedCodeBlockType, UnlinkedEvalCodeBlock>) {
+        if (Options::forceDiskCache() && isMainThread()) [[unlikely]]
+            RELEASE_ASSERT(unlinkedCodeBlock);
+    }
     if (unlinkedCodeBlock && Options::useCodeCache()) {
         executable->recordParse(unlinkedCodeBlock->codeFeatures(), unlinkedCodeBlock->lexicallyScopedFeatures(), unlinkedCodeBlock->hasCapturedVariables());
         if (unlinkedCodeBlock->sourceURLDirective())
@@ -171,13 +195,8 @@ UnlinkedCodeBlockType* CodeCache::getUnlinkedGlobalCodeBlock(VM& vm, ExecutableT
 
     unlinkedCodeBlock = generateUnlinkedCodeBlock<UnlinkedCodeBlockType, ExecutableType>(vm, executable, source, scriptMode, codeGenerationMode, error, evalContextType);
 
-    if (unlinkedCodeBlock && Options::useCodeCache()) {
-        m_sourceCode.addCache(key, SourceCodeValue(vm, unlinkedCodeBlock, m_sourceCode.age()));
-
-        key.source().provider().cacheBytecode([&] {
-            return encodeCodeBlock(vm, key, unlinkedCodeBlock);
-        });
-    }
+    if (unlinkedCodeBlock && Options::useCodeCache())
+        addToCache(m_sourceCode, vm, key, unlinkedCodeBlock, executable);
 
     return unlinkedCodeBlock;
 }
@@ -257,6 +276,14 @@ UnlinkedFunctionExecutable* CodeCache::getUnlinkedGlobalFunctionExecutable(VM& v
     return functionExecutable;
 }
 
+RefPtr<const UnlinkedModuleRecord> CodeCache::getUnlinkedModuleRecord(VM& vm, const SourceCode& source, OptionSet<CodeGenerationMode> codeGenerationMode)
+{
+    if (!Options::useCodeCache())
+        return nullptr;
+    SourceCodeKey key = sourceCodeKeyForSerializedModule(vm, source, codeGenerationMode);
+    return m_sourceCode.findModuleRecordAndKeepDecoded(vm, key);
+}
+
 void CodeCache::updateCache(const UnlinkedFunctionExecutable* executable, const SourceCode& parentSource, CodeSpecializationKind kind, const UnlinkedFunctionCodeBlock* codeBlock)
 {
     parentSource.provider()->updateCache(executable, parentSource, kind, codeBlock);
@@ -270,8 +297,7 @@ void CodeCache::write()
 
 void writeCodeBlock(const SourceCodeKey& key, const SourceCodeValue& value)
 {
-    UnlinkedCodeBlock* codeBlock = dynamicDowncast<UnlinkedCodeBlock>(value.cell.get());
-    if (!codeBlock)
+    if (std::holds_alternative<CodeCacheEntry<UnlinkedFunctionExecutable>>(value.entry))
         return;
 
     key.source().provider().commitCachedBytecode();
@@ -291,10 +317,10 @@ SourceCodeKey sourceCodeKeyForSerializedProgram(VM& vm, const SourceCode& source
     return sourceCodeKeyForSerializedBytecode(vm, sourceCode, SourceCodeType::ProgramType, NoLexicallyScopedFeatures, scriptMode, { });
 }
 
-SourceCodeKey sourceCodeKeyForSerializedModule(VM& vm, const SourceCode& sourceCode)
+SourceCodeKey sourceCodeKeyForSerializedModule(VM& vm, const SourceCode& sourceCode, OptionSet<CodeGenerationMode> codeGenerationMode)
 {
     JSParserScriptMode scriptMode = JSParserScriptMode::Module;
-    return sourceCodeKeyForSerializedBytecode(vm, sourceCode, SourceCodeType::ModuleType, StrictModeLexicallyScopedFeature, scriptMode, { });
+    return sourceCodeKeyForSerializedBytecode(vm, sourceCode, SourceCodeType::ModuleType, StrictModeLexicallyScopedFeature, scriptMode, codeGenerationMode);
 }
 
 RefPtr<CachedBytecode> serializeBytecode(VM& vm, UnlinkedCodeBlock* codeBlock, const SourceCode& source, SourceCodeType codeType, LexicallyScopedFeatures lexicallyScopedFeatures, JSParserScriptMode scriptMode, FileSystem::FileHandle& fileHandle, BytecodeCacheError& error, OptionSet<CodeGenerationMode> codeGenerationMode)
