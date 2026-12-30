@@ -2508,7 +2508,8 @@ private:
 
 class GenericCacheEntry {
 public:
-    bool decode(Decoder&, std::pair<SourceCodeKey, UnlinkedCodeBlock*>&) const;
+    template<typename UnlinkedCodeBlockType>
+    std::optional<DecodedCodeBlock<UnlinkedCodeBlockType>> decode(Decoder&, const SourceCodeKey&) const;
     bool isStillValid(Decoder&, const SourceCodeKey&, CachedCodeBlockTag) const;
 
 protected:
@@ -2546,10 +2547,10 @@ public:
     {
     }
 
-    void encode(Encoder& encoder, std::pair<SourceCodeKey, const UnlinkedCodeBlockType*> pair)
+    void encode(Encoder& encoder, const SourceCodeKey& key, const UnlinkedCodeBlockType& codeBlock)
     {
-        m_key.encode(encoder, pair.first);
-        m_codeBlock.encode(encoder, pair.second);
+        m_key.encode(encoder, key);
+        m_codeBlock.encode(encoder, &codeBlock);
     }
 
 private:
@@ -2562,13 +2563,11 @@ private:
         return decodedKey == key;
     }
 
-    bool decode(Decoder& decoder, std::pair<SourceCodeKey, UnlinkedCodeBlockType*>& result) const
+    std::optional<DecodedCodeBlock<UnlinkedCodeBlockType>> decode(Decoder& decoder, const SourceCodeKey& key) const
     {
-        ASSERT(tag() == CachedCodeBlockTypeImpl<UnlinkedCodeBlockType>::tag);
-        SourceCodeKey decodedKey;
-        m_key.decode(decoder, decodedKey);
-        result = { WTF::move(decodedKey), m_codeBlock.decode(decoder) };
-        return true;
+        if (!isStillValid(decoder, key))
+            return std::nullopt;
+        return DecodedCodeBlock<UnlinkedCodeBlockType> { m_codeBlock.decode(decoder) };
     }
 
     CachedSourceCodeKey m_key;
@@ -2578,22 +2577,12 @@ private:
 static_assert(alignof(CacheEntry<UnlinkedProgramCodeBlock>) <= alignof(std::max_align_t));
 static_assert(alignof(CacheEntry<UnlinkedModuleProgramCodeBlock>) <= alignof(std::max_align_t));
 
-bool GenericCacheEntry::decode(Decoder& decoder, std::pair<SourceCodeKey, UnlinkedCodeBlock*>& result) const
+template<typename UnlinkedCodeBlockType>
+std::optional<DecodedCodeBlock<UnlinkedCodeBlockType>> GenericCacheEntry::decode(Decoder& decoder, const SourceCodeKey& key) const
 {
-    if (!isUpToDate(decoder))
-        return false;
-
-    switch (m_tag) {
-    case CachedCodeBlockTag::CachedProgramCodeBlockTag:
-        return std::bit_cast<const CacheEntry<UnlinkedProgramCodeBlock>*>(this)->decode(decoder, reinterpret_cast<std::pair<SourceCodeKey, UnlinkedProgramCodeBlock*>&>(result));
-    case CachedCodeBlockTag::CachedModuleCodeBlockTag:
-        return std::bit_cast<const CacheEntry<UnlinkedModuleProgramCodeBlock>*>(this)->decode(decoder, reinterpret_cast<std::pair<SourceCodeKey, UnlinkedModuleProgramCodeBlock*>&>(result));
-    case CachedCodeBlockTag::CachedEvalCodeBlockTag:
-        // We do not cache eval code blocks
-        RELEASE_ASSERT_NOT_REACHED();
-    }
-    RELEASE_ASSERT_NOT_REACHED();
-    return false;
+    if (!isUpToDate(decoder) || m_tag != CachedCodeBlockTypeImpl<UnlinkedCodeBlockType>::tag)
+        return std::nullopt;
+    return std::bit_cast<const CacheEntry<UnlinkedCodeBlockType>*>(this)->decode(decoder, key);
 }
 
 bool GenericCacheEntry::isStillValid(Decoder& decoder, const SourceCodeKey& key, CachedCodeBlockTag tag) const
@@ -2614,25 +2603,15 @@ bool GenericCacheEntry::isStillValid(Decoder& decoder, const SourceCodeKey& key,
     return false;
 }
 
-template<typename UnlinkedCodeBlockType>
-void encodeCodeBlock(Encoder& encoder, const SourceCodeKey& key, const UnlinkedCodeBlock* codeBlock)
-{
-    auto* entry = encoder.template malloc<CacheEntry<UnlinkedCodeBlockType>>(encoder);
-    entry->encode(encoder, { key, uncheckedDowncast<UnlinkedCodeBlockType>(codeBlock) });
-}
-
 RefPtr<CachedBytecode> encodeCodeBlock(VM& vm, const SourceCodeKey& key, const UnlinkedCodeBlock* codeBlock, FileSystem::FileHandle& fileHandle, BytecodeCacheError& error)
 {
-    const ClassInfo* classInfo = codeBlock->classInfo();
-
     Encoder encoder(vm, fileHandle);
-    if (classInfo == UnlinkedProgramCodeBlock::info())
-        encodeCodeBlock<UnlinkedProgramCodeBlock>(encoder, key, codeBlock);
-    else if (classInfo == UnlinkedModuleProgramCodeBlock::info())
-        encodeCodeBlock<UnlinkedModuleProgramCodeBlock>(encoder, key, codeBlock);
+    if (codeBlock->classInfo() == UnlinkedProgramCodeBlock::info())
+        encoder.malloc<CacheEntry<UnlinkedProgramCodeBlock>>(encoder)->encode(encoder, key, *uncheckedDowncast<UnlinkedProgramCodeBlock>(codeBlock));
+    else if (codeBlock->classInfo() == UnlinkedModuleProgramCodeBlock::info())
+        encoder.malloc<CacheEntry<UnlinkedModuleProgramCodeBlock>>(encoder)->encode(encoder, key, *uncheckedDowncast<UnlinkedModuleProgramCodeBlock>(codeBlock));
     else
-        ASSERT(classInfo == UnlinkedEvalCodeBlock::info());
-
+        ASSERT(codeBlock->classInfo() == UnlinkedEvalCodeBlock::info()); // We do not cache eval code blocks.
     return encoder.release(error);
 }
 
@@ -2651,7 +2630,8 @@ RefPtr<CachedBytecode> encodeFunctionCodeBlock(VM& vm, const UnlinkedFunctionCod
     return encoder.release(error);
 }
 
-UnlinkedCodeBlock* decodeCodeBlockImpl(VM& vm, const SourceCodeKey& key, Ref<CachedBytecode> cachedBytecode)
+template<typename UnlinkedCodeBlockType>
+std::optional<DecodedCodeBlock<UnlinkedCodeBlockType>> decodeCodeBlock(VM& vm, const SourceCodeKey& key, Ref<CachedBytecode> cachedBytecode)
 {
     MonotonicTime before;
     size_t cachedBytecodeSize = cachedBytecode->size();
@@ -2660,22 +2640,24 @@ UnlinkedCodeBlock* decodeCodeBlockImpl(VM& vm, const SourceCodeKey& key, Ref<Cac
 
     auto* cachedEntry = std::bit_cast<const GenericCacheEntry*>(cachedBytecode->span().data());
     Ref decoder = Decoder::create(vm, WTF::move(cachedBytecode), &key.source().provider());
-    std::pair<SourceCodeKey, UnlinkedCodeBlock*> entry;
+    std::optional<DecodedCodeBlock<UnlinkedCodeBlockType>> decoded;
     {
         DeferGC deferGC(vm);
-        if (!cachedEntry->decode(decoder.get(), entry))
-            return nullptr;
+        decoded = cachedEntry->decode<UnlinkedCodeBlockType>(decoder.get(), key);
     }
-    if (entry.first != key)
-        return nullptr;
+    if (!decoded)
+        return std::nullopt;
 
     if (Options::reportBytecodeCacheDecodeTimes()) [[unlikely]] {
         MonotonicTime after = MonotonicTime::now();
         dataLogLn("BytecodeCache: decoded ", key.source().provider().sourceURL(), " (", cachedBytecodeSize, " bytes) in ", (after - before).milliseconds(), " ms.");
     }
 
-    return entry.second;
+    return decoded;
 }
+
+template std::optional<DecodedCodeBlock<UnlinkedProgramCodeBlock>> decodeCodeBlock<UnlinkedProgramCodeBlock>(VM&, const SourceCodeKey&, Ref<CachedBytecode>);
+template std::optional<DecodedCodeBlock<UnlinkedModuleProgramCodeBlock>> decodeCodeBlock<UnlinkedModuleProgramCodeBlock>(VM&, const SourceCodeKey&, Ref<CachedBytecode>);
 
 bool isCachedBytecodeStillValid(VM& vm, Ref<CachedBytecode> cachedBytecode, const SourceCodeKey& key, SourceCodeType type)
 {

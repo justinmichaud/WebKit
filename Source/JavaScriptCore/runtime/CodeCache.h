@@ -60,19 +60,30 @@ namespace CodeCacheInternal {
 static constexpr bool verbose = false;
 } // namespace CodeCacheInternal
 
-struct SourceCodeValue {
-    SourceCodeValue()
-    {
-    }
+template<typename CellType>
+struct CodeCacheEntry {
+    Strong<CellType> cell;
+};
 
-    SourceCodeValue(VM& vm, JSCell* cell, int64_t age)
-        : cell(vm, cell)
+struct SourceCodeValue {
+    SourceCodeValue() = default;
+
+    template<typename CellType>
+    SourceCodeValue(VM& vm, CellType* cell, int64_t age)
+        : entry(CodeCacheEntry<CellType> { Strong<CellType>(vm, cell) })
         , age(age)
     {
     }
 
-    Strong<JSCell> cell;
-    int64_t age;
+    template<typename CellType>
+    CellType* get() const
+    {
+        auto* found = std::get_if<CodeCacheEntry<CellType>>(&entry);
+        return found ? found->cell.get() : nullptr;
+    }
+
+    Variant<CodeCacheEntry<UnlinkedProgramCodeBlock>, CodeCacheEntry<UnlinkedEvalCodeBlock>, CodeCacheEntry<UnlinkedModuleProgramCodeBlock>, CodeCacheEntry<UnlinkedFunctionExecutable>> entry;
+    int64_t age { 0 };
 };
 
 class CodeCacheMap {
@@ -97,11 +108,26 @@ public:
     template<typename UnlinkedCodeBlockType>
     UnlinkedCodeBlockType* findCacheAndUpdateAge(VM& vm, const SourceCodeKey& key)
     {
+        if (UnlinkedCodeBlockType* codeBlock = findInMemoryAndUpdateAge<UnlinkedCodeBlockType>(key))
+            return codeBlock;
+        auto decoded = fetchFromDisk<UnlinkedCodeBlockType>(vm, key);
+        return decoded ? decoded->codeBlock : nullptr;
+    }
+
+    template<typename UnlinkedCodeBlockType>
+    UnlinkedCodeBlockType* findInMemoryAndUpdateAge(const SourceCodeKey& key)
+    {
+        SourceCodeValue* value = findInMemoryAndUpdateAge(key);
+        return value ? value->get<UnlinkedCodeBlockType>() : nullptr;
+    }
+
+    SourceCodeValue* findInMemoryAndUpdateAge(const SourceCodeKey& key)
+    {
         prune();
 
         iterator findResult = m_map.find(key);
         if (findResult == m_map.end())
-            return fetchFromDisk<UnlinkedCodeBlockType>(vm, key);
+            return nullptr;
 
         int64_t age = m_age - findResult->value.age;
         if (age > m_capacity) {
@@ -121,7 +147,7 @@ public:
         findResult->value.age = m_age;
         m_age += key.length();
 
-        return uncheckedDowncast<UnlinkedCodeBlockType>(findResult->value.cell.get());
+        return &findResult->value;
     }
 
     AddResult addCache(const SourceCodeKey& key, const SourceCodeValue& value)
@@ -153,28 +179,28 @@ public:
 
 private:
     template<typename UnlinkedCodeBlockType>
-    UnlinkedCodeBlockType* fetchFromDiskImpl(VM& vm, const SourceCodeKey& key)
+    std::optional<DecodedCodeBlock<UnlinkedCodeBlockType>> fetchFromDiskImpl(VM& vm, const SourceCodeKey& key)
     {
         RefPtr<CachedBytecode> cachedBytecode = key.source().provider().cachedBytecode();
         if (!cachedBytecode || !cachedBytecode->size())
-            return nullptr;
+            return std::nullopt;
         return decodeCodeBlock<UnlinkedCodeBlockType>(vm, key, *cachedBytecode);
     }
 
     template<typename UnlinkedCodeBlockType>
-    UnlinkedCodeBlockType* fetchFromDisk(VM& vm, const SourceCodeKey& key)
+    std::optional<DecodedCodeBlock<UnlinkedCodeBlockType>> fetchFromDisk(VM& vm, const SourceCodeKey& key)
     {
         if constexpr (std::is_base_of_v<UnlinkedCodeBlock, UnlinkedCodeBlockType> && !std::is_same_v<UnlinkedCodeBlockType, UnlinkedEvalCodeBlock>) {
-            UnlinkedCodeBlockType* codeBlock = fetchFromDiskImpl<UnlinkedCodeBlockType>(vm, key);
+            auto decoded = fetchFromDiskImpl<UnlinkedCodeBlockType>(vm, key);
             if (Options::forceDiskCache()) [[unlikely]] {
                 if (isMainThread())
-                    RELEASE_ASSERT(codeBlock);
+                    RELEASE_ASSERT(decoded);
             }
-            return codeBlock;
+            return decoded;
         } else {
             UNUSED_PARAM(vm);
             UNUSED_PARAM(key);
-            return nullptr;
+            return std::nullopt;
         }
     }
 

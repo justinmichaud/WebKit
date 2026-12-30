@@ -150,6 +150,15 @@ UnlinkedModuleProgramCodeBlock* recursivelyGenerateUnlinkedCodeBlockForModulePro
     return recursivelyGenerateUnlinkedCodeBlock<UnlinkedModuleProgramCodeBlock>(vm, source, lexicallyScopedFeatures, scriptMode, codeGenerationMode, error, evalContextType);
 }
 
+template<typename UnlinkedCodeBlockType>
+static void addToCache(CodeCacheMap& cache, VM& vm, const SourceCodeKey& key, UnlinkedCodeBlockType* codeBlock, ScriptExecutable*)
+{
+    cache.addCache(key, SourceCodeValue(vm, codeBlock, cache.age()));
+    key.source().provider().cacheBytecode([&] {
+        return encodeCodeBlock(vm, key, codeBlock);
+    });
+}
+
 template <class UnlinkedCodeBlockType, class ExecutableType>
 UnlinkedCodeBlockType* CodeCache::getUnlinkedGlobalCodeBlock(VM& vm, ExecutableType* executable, const SourceCode& source, JSParserScriptMode scriptMode, OptionSet<CodeGenerationMode> codeGenerationMode, ParserError& error, EvalContextType evalContextType)
 {
@@ -171,13 +180,8 @@ UnlinkedCodeBlockType* CodeCache::getUnlinkedGlobalCodeBlock(VM& vm, ExecutableT
 
     unlinkedCodeBlock = generateUnlinkedCodeBlock<UnlinkedCodeBlockType, ExecutableType>(vm, executable, source, scriptMode, codeGenerationMode, error, evalContextType);
 
-    if (unlinkedCodeBlock && Options::useCodeCache()) {
-        m_sourceCode.addCache(key, SourceCodeValue(vm, unlinkedCodeBlock, m_sourceCode.age()));
-
-        key.source().provider().cacheBytecode([&] {
-            return encodeCodeBlock(vm, key, unlinkedCodeBlock);
-        });
-    }
+    if (unlinkedCodeBlock && Options::useCodeCache())
+        addToCache(m_sourceCode, vm, key, unlinkedCodeBlock, executable);
 
     return unlinkedCodeBlock;
 }
@@ -270,8 +274,7 @@ void CodeCache::write()
 
 void writeCodeBlock(const SourceCodeKey& key, const SourceCodeValue& value)
 {
-    UnlinkedCodeBlock* codeBlock = dynamicDowncast<UnlinkedCodeBlock>(value.cell.get());
-    if (!codeBlock)
+    if (std::holds_alternative<CodeCacheEntry<UnlinkedFunctionExecutable>>(value.entry))
         return;
 
     key.source().provider().commitCachedBytecode();
