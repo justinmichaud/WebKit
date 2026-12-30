@@ -27,6 +27,7 @@
 
 #include <JavaScriptCore/JSCast.h>
 #include <JavaScriptCore/ParserModes.h>
+#include <JavaScriptCore/UnlinkedModuleRecord.h>
 #include <JavaScriptCore/VariableEnvironment.h>
 #include <wtf/FileSystem.h>
 #include <wtf/HashMap.h>
@@ -77,6 +78,8 @@ protected:
     ptrdiff_t m_offset;
 };
 
+class UnlinkedModuleProgramCodeBlock;
+
 class Decoder : public RefCounted<Decoder> {
     WTF_MAKE_NONCOPYABLE(Decoder);
 
@@ -111,12 +114,21 @@ private:
     const RefPtr<SourceProvider> m_provider;
 };
 
+// For a program's code block. A module's is encoded by encodeModule(), with the import dependency analysis.
 JS_EXPORT_PRIVATE RefPtr<CachedBytecode> encodeCodeBlock(VM&, const SourceCodeKey&, const UnlinkedCodeBlock*);
 JS_EXPORT_PRIVATE RefPtr<CachedBytecode> encodeCodeBlock(VM&, const SourceCodeKey&, const UnlinkedCodeBlock*, FileSystem::FileHandle&, BytecodeCacheError&);
+JS_EXPORT_PRIVATE RefPtr<CachedBytecode> encodeModule(VM&, const SourceCodeKey&, const UnlinkedModuleProgramCodeBlock&, const UnlinkedModuleRecord&);
+JS_EXPORT_PRIVATE RefPtr<CachedBytecode> encodeModule(VM&, const SourceCodeKey&, const UnlinkedModuleProgramCodeBlock&, const UnlinkedModuleRecord&, FileSystem::FileHandle&, BytecodeCacheError&);
 
 template<typename UnlinkedCodeBlockType>
 struct DecodedCodeBlock {
     UnlinkedCodeBlockType* codeBlock;
+};
+
+template<>
+struct DecodedCodeBlock<UnlinkedModuleProgramCodeBlock> {
+    UnlinkedModuleProgramCodeBlock* codeBlock;
+    Ref<const UnlinkedModuleRecord> moduleRecord;
 };
 
 template<typename UnlinkedCodeBlockType>

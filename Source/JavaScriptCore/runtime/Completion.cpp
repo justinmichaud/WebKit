@@ -118,12 +118,28 @@ RefPtr<CachedBytecode> generateModuleBytecode(VM& vm, const SourceCode& source, 
     EvalContextType evalContextType = EvalContextType::None;
 
     ParserError parserError;
-    UnlinkedCodeBlock* unlinkedCodeBlock = recursivelyGenerateUnlinkedCodeBlockForModuleProgram(vm, source, lexicallyScopedFeatures, scriptMode, { }, parserError, evalContextType);
+    UnlinkedModuleProgramCodeBlock* unlinkedCodeBlock = recursivelyGenerateUnlinkedCodeBlockForModuleProgram(vm, source, lexicallyScopedFeatures, scriptMode, { }, parserError, evalContextType);
     if (parserError.isValid())
         error = parserError;
     if (!unlinkedCodeBlock)
         return nullptr;
-    return serializeBytecode(vm, unlinkedCodeBlock, source, SourceCodeType::ModuleType, lexicallyScopedFeatures, scriptMode, fileHandle, error, { });
+
+    // We need to cache the module analysis too.
+    // FIXME: we could avoid re-parsing here.
+    std::unique_ptr<ModuleProgramNode> moduleProgramNode = parseRootNode<ModuleProgramNode>(
+        vm, source, ImplementationVisibility::Public, JSParserBuiltinMode::NotBuiltin,
+        lexicallyScopedFeatures, scriptMode, SourceParseMode::ModuleAnalyzeMode, parserError);
+    if (!moduleProgramNode) {
+        error = parserError;
+        return nullptr;
+    }
+    ModuleAnalyzer moduleAnalyzer(vm, moduleProgramNode->features());
+    auto analysis = moduleAnalyzer.analyze(*moduleProgramNode);
+    if (!analysis) {
+        error = ParserError(ParserError::SyntaxError, ParserError::SyntaxErrorIrrecoverable, JSToken(), WTF::move(std::get<1>(analysis.error())), 0);
+        return nullptr;
+    }
+    return encodeModule(vm, sourceCodeKeyForSerializedModule(vm, source), *unlinkedCodeBlock, analysis.value(), fileHandle, error);
 }
 
 JSValue evaluate(JSGlobalObject* globalObject, const SourceCode& source, JSValue thisValue, NakedPtr<Exception>& returnedException)
