@@ -29,6 +29,7 @@
 #include "ProgramExecutable.h"
 
 #include "BuiltinNames.h"
+#include "CodeCache.h"
 #include "Completion.h"
 #include "GlobalObjectMethodTable.h"
 #include "JSCInlines.h"
@@ -1151,32 +1152,35 @@ JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identi
         break;
     }
 
-    ParserError error;
-    std::unique_ptr<ModuleProgramNode> moduleProgramNode = parseRootNode<ModuleProgramNode>(
-        vm, sourceCode, ImplementationVisibility::Public, JSParserBuiltinMode::NotBuiltin,
-        StrictModeLexicallyScopedFeature, JSParserScriptMode::Module, SourceParseMode::ModuleAnalyzeMode, error);
-    if (error.isValid()) {
-        auto* errorInstance = uncheckedDowncast<ErrorInstance>(error.toErrorObject(globalObject, sourceCode));
-        attachErrorInfo(globalObject, errorInstance, nullptr, moduleKey, ScriptFetchParameters::JavaScript, ModuleFailure::Kind::Evaluation);
-        promise->reject(vm, errorInstance);
-        RELEASE_AND_RETURN(scope, promise);
-    }
-    ASSERT(moduleProgramNode);
+    RefPtr<const UnlinkedModuleRecord> unlinkedModuleRecord = vm.codeCache()->getUnlinkedModuleRecord(vm, sourceCode, globalObject->defaultCodeGenerationMode());
+    if (!unlinkedModuleRecord) {
+        ParserError error;
+        std::unique_ptr<ModuleProgramNode> moduleProgramNode = parseRootNode<ModuleProgramNode>(
+            vm, sourceCode, ImplementationVisibility::Public, JSParserBuiltinMode::NotBuiltin,
+            StrictModeLexicallyScopedFeature, JSParserScriptMode::Module, SourceParseMode::ModuleAnalyzeMode, error);
+        if (error.isValid()) {
+            auto* errorInstance = uncheckedDowncast<ErrorInstance>(error.toErrorObject(globalObject, sourceCode));
+            attachErrorInfo(globalObject, errorInstance, nullptr, moduleKey, ScriptFetchParameters::JavaScript, ModuleFailure::Kind::Evaluation);
+            promise->reject(vm, errorInstance);
+            RELEASE_AND_RETURN(scope, promise);
+        }
+        ASSERT(moduleProgramNode);
 
-    ModuleAnalyzer moduleAnalyzer(vm, moduleProgramNode->features());
-    auto result = moduleAnalyzer.analyze(*moduleProgramNode);
-    if (!result) {
-        auto [errorType, message] = WTF::move(result.error());
-        auto* errorInstance = uncheckedDowncast<ErrorInstance>(createError(globalObject, errorType, message.impl()));
-        attachErrorInfo(globalObject, errorInstance, nullptr, moduleKey, ScriptFetchParameters::JavaScript, ModuleFailure::Kind::Evaluation);
-        promise->reject(vm, errorInstance);
-        RELEASE_AND_RETURN(scope, promise);
+        ModuleAnalyzer moduleAnalyzer(vm, moduleProgramNode->features());
+        auto result = moduleAnalyzer.analyze(*moduleProgramNode);
+        if (!result) {
+            auto [errorType, message] = WTF::move(result.error());
+            auto* errorInstance = uncheckedDowncast<ErrorInstance>(createError(globalObject, errorType, message.impl()));
+            attachErrorInfo(globalObject, errorInstance, nullptr, moduleKey, ScriptFetchParameters::JavaScript, ModuleFailure::Kind::Evaluation);
+            promise->reject(vm, errorInstance);
+            RELEASE_AND_RETURN(scope, promise);
+        }
+        unlinkedModuleRecord = WTF::move(result.value());
     }
-    Ref<const UnlinkedModuleRecord> unlinkedModuleRecord = WTF::move(result.value());
 
     if (Options::dumpModuleRecord()) [[unlikely]]
         unlinkedModuleRecord->dump(moduleKey);
-    promise->fulfill(vm, JSModuleRecord::create(globalObject, vm, globalObject->moduleRecordStructure(), moduleKey, sourceCode, WTF::move(unlinkedModuleRecord)));
+    promise->fulfill(vm, JSModuleRecord::create(globalObject, vm, globalObject->moduleRecordStructure(), moduleKey, sourceCode, unlinkedModuleRecord.releaseNonNull()));
     RELEASE_AND_RETURN(scope, promise);
 }
 

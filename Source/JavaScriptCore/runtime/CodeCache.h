@@ -37,6 +37,7 @@
 #include "UnlinkedEvalCodeBlock.h"
 #include "UnlinkedFunctionCodeBlock.h"
 #include "UnlinkedModuleProgramCodeBlock.h"
+#include "UnlinkedModuleRecord.h"
 #include "UnlinkedProgramCodeBlock.h"
 #include <wtf/ApproximateTime.h>
 #include <wtf/MainThread.h>
@@ -65,12 +66,25 @@ struct CodeCacheEntry {
     Strong<CellType> cell;
 };
 
+template<>
+struct CodeCacheEntry<UnlinkedModuleProgramCodeBlock> {
+    Strong<UnlinkedModuleProgramCodeBlock> cell;
+    Ref<const UnlinkedModuleRecord> moduleRecord;
+};
+
 struct SourceCodeValue {
     SourceCodeValue() = default;
 
     template<typename CellType>
+        requires (!std::is_same_v<CellType, UnlinkedModuleProgramCodeBlock>)
     SourceCodeValue(VM& vm, CellType* cell, int64_t age)
         : entry(CodeCacheEntry<CellType> { Strong<CellType>(vm, cell) })
+        , age(age)
+    {
+    }
+
+    SourceCodeValue(VM& vm, UnlinkedModuleProgramCodeBlock* cell, int64_t age, Ref<const UnlinkedModuleRecord>&& moduleRecord)
+        : entry(CodeCacheEntry<UnlinkedModuleProgramCodeBlock> { Strong<UnlinkedModuleProgramCodeBlock>(vm, cell), WTF::move(moduleRecord) })
         , age(age)
     {
     }
@@ -112,6 +126,22 @@ public:
             return codeBlock;
         auto decoded = fetchFromDisk<UnlinkedCodeBlockType>(vm, key);
         return decoded ? decoded->codeBlock : nullptr;
+    }
+
+    // This lets us keep around the decoded entry to avoid decoding modules twice;
+    // first we find the UnlinkedModuleRecord, then at link time we take the bytecode.
+    RefPtr<const UnlinkedModuleRecord> findModuleRecordAndKeepDecoded(VM& vm, const SourceCodeKey& key)
+    {
+        if (SourceCodeValue* value = findInMemoryAndUpdateAge(key)) {
+            if (auto* entry = std::get_if<CodeCacheEntry<UnlinkedModuleProgramCodeBlock>>(&value->entry))
+                return entry->moduleRecord.copyRef();
+            return nullptr;
+        }
+        auto decoded = fetchFromDisk<UnlinkedModuleProgramCodeBlock>(vm, key);
+        if (!decoded)
+            return nullptr;
+        addCache(key, SourceCodeValue(vm, decoded->codeBlock, m_age, decoded->moduleRecord.copyRef()));
+        return WTF::move(decoded->moduleRecord);
     }
 
     template<typename UnlinkedCodeBlockType>
@@ -253,6 +283,7 @@ public:
     UnlinkedEvalCodeBlock* getUnlinkedEvalCodeBlock(VM&, IndirectEvalExecutable*, const SourceCode&, OptionSet<CodeGenerationMode>, ParserError&, EvalContextType);
     UnlinkedModuleProgramCodeBlock* getUnlinkedModuleProgramCodeBlock(VM&, ModuleProgramExecutable*, const SourceCode&, OptionSet<CodeGenerationMode>, ParserError&);
     UnlinkedFunctionExecutable* getUnlinkedGlobalFunctionExecutable(VM&, const Identifier&, const SourceCode&, LexicallyScopedFeatures, OptionSet<CodeGenerationMode>, std::optional<int> functionConstructorParametersEndPosition, ParserError&);
+    RefPtr<const UnlinkedModuleRecord> getUnlinkedModuleRecord(VM&, const SourceCode&, OptionSet<CodeGenerationMode>);
 
     void updateCache(const UnlinkedFunctionExecutable*, const SourceCode&, CodeSpecializationKind, const UnlinkedFunctionCodeBlock*);
 
@@ -297,6 +328,6 @@ UnlinkedModuleProgramCodeBlock* recursivelyGenerateUnlinkedCodeBlockForModulePro
 void writeCodeBlock(const SourceCodeKey&, const SourceCodeValue&);
 RefPtr<CachedBytecode> serializeBytecode(VM&, UnlinkedCodeBlock*, const SourceCode&, SourceCodeType, LexicallyScopedFeatures, JSParserScriptMode, FileSystem::FileHandle&, BytecodeCacheError&, OptionSet<CodeGenerationMode>);
 SourceCodeKey sourceCodeKeyForSerializedProgram(VM&, const SourceCode&);
-SourceCodeKey sourceCodeKeyForSerializedModule(VM&, const SourceCode&);
+SourceCodeKey sourceCodeKeyForSerializedModule(VM&, const SourceCode&, OptionSet<CodeGenerationMode> = { });
 
 } // namespace JSC

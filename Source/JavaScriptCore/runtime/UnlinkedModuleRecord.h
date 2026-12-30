@@ -37,8 +37,11 @@
 
 namespace JSC {
 
+class CachedUnlinkedModuleRecord;
+
 class UnlinkedModuleRecord : public RefCounted<UnlinkedModuleRecord> {
     WTF_MAKE_TZONE_ALLOCATED(UnlinkedModuleRecord);
+    friend class CachedUnlinkedModuleRecord;
 public:
     // https://tc39.github.io/ecma262/#sec-source-text-module-records
     struct ExportEntry {
